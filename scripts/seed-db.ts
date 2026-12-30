@@ -1,4 +1,6 @@
+import { loadLocalEnv } from "./load-env";
 import { SEED_RACES } from "../src/data/seed-races";
+import { SEED_LISTS } from "../src/data/seed-lists";
 import { getDb, closeDb } from "../src/db";
 import {
   raceSeries,
@@ -7,18 +9,26 @@ import {
   raceCourses,
   raceWeatherProfiles,
   reviews,
+  raceLists,
+  raceListItems,
 } from "../src/db/schema";
+
+loadLocalEnv();
 
 async function main() {
   const db = getDb();
   if (!db) {
-    console.error("Set DATABASE_URL before running `npm run db:seed`.");
+    console.error("Set DATABASE_URL in .env or .env.local before running `npm run db:seed`.");
     process.exit(1);
   }
 
   console.log(`[CourseCheck] Seeding ${SEED_RACES.length} curated flagship US races...`);
 
+  const seriesIdBySlug = new Map<string, string>();
+
   for (const race of SEED_RACES) {
+    seriesIdBySlug.set(race.slug, race.id);
+
     await db
       .insert(raceSeries)
       .values({
@@ -135,6 +145,9 @@ async function main() {
           finishTimeSec: rev.finishTimeSec,
           wasPr: rev.wasPr,
           wouldRunAgain: rev.wouldRunAgain,
+          likedRace: rev.likedRace ?? true,
+          isRerun: rev.isRerun ?? false,
+          likesCount: rev.likesCount ?? 0,
           ratingOverall: rev.ratingOverall,
           ratingCourseTruth: rev.ratingCourseTruth,
           ratingCrowdSupport: rev.ratingCrowdSupport,
@@ -146,6 +159,42 @@ async function main() {
           pros: rev.pros,
           cons: rev.cons,
           raceMorningTip: rev.raceMorningTip,
+        })
+        .onConflictDoNothing();
+    }
+  }
+
+  console.log(`[CourseCheck] Seeding ${SEED_LISTS.length} curated community lists...`);
+
+  for (const list of SEED_LISTS) {
+    await db
+      .insert(raceLists)
+      .values({
+        id: list.id,
+        slug: list.slug,
+        title: list.title,
+        description: list.description,
+        curatorName: list.curatorName,
+        curatorHandle: list.curatorHandle,
+        isRanked: list.isRanked,
+        tags: list.tags,
+        likesCount: list.likesCount,
+      })
+      .onConflictDoNothing();
+
+    for (let idx = 0; idx < list.items.length; idx++) {
+      const item = list.items[idx];
+      const seriesId = seriesIdBySlug.get(item.raceSlug);
+      if (!seriesId) continue;
+
+      await db
+        .insert(raceListItems)
+        .values({
+          id: `${list.id}-item-${idx}`,
+          listId: list.id,
+          seriesId,
+          position: idx,
+          curatorNote: item.curatorNote ?? null,
         })
         .onConflictDoNothing();
     }

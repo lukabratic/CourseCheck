@@ -91,9 +91,9 @@ export function RatingHistogram({
         {/* Big Average Callout */}
         <div className="text-right shrink-0 space-y-0.5">
           <div className="text-3xl font-black tracking-tight text-slate-950 leading-none">
-            {average.toFixed(1)}
+            {totalRatings > 0 ? average.toFixed(1) : "—"}
           </div>
-          <HalfStarDisplay value={average} size="xs" color="emerald" />
+          <HalfStarDisplay value={totalRatings > 0 ? average : 0} size="xs" color="emerald" />
         </div>
       </div>
 

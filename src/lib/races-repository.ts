@@ -1,11 +1,34 @@
+import { desc, eq } from "drizzle-orm";
 import { SEED_RACES, computeDimensionAverages } from "@/data/seed-races";
 import { SEED_LISTS } from "@/data/seed-lists";
-import { hasDatabaseUrl } from "@/db";
-import type { RaceFilterParams, RaceList, RaceReview, RaceScoutingReport } from "@/lib/types";
+import { getDb, hasDatabaseUrl } from "@/db";
+import {
+  raceCourses,
+  raceEditions,
+  raceEditSuggestions,
+  raceEvents,
+  raceLists,
+  raceListItems,
+  raceSeries,
+  raceWeatherProfiles,
+  reviews,
+} from "@/db/schema";
+import { distanceMilesBetween } from "@/lib/geo";
+import { computePrScore } from "@/lib/pipelines/gpx";
+import type {
+  CourseGeoJson,
+  DistanceCategory,
+  ElevationPoint,
+  RaceFilterParams,
+  RaceList,
+  RaceReview,
+  RaceScoutingReport,
+  RatingHistogramBucket,
+} from "@/lib/types";
 
-// In-memory store layered on top of curated seed data for zero-config local/demo runs
-// (when DATABASE_URL is configured, Postgres/PostGIS queries can seamlessly replace this layer).
+// Runtime overlays used in zero-config demo mode (when DATABASE_URL is blank)
 const runtimeReviewsBySlug = new Map<string, RaceReview[]>();
+const runtimeCommunityRaces: RaceScoutingReport[] = [];
 const runtimeEdits: Array<{
   id: string;
   slug: string;
@@ -16,7 +39,23 @@ const runtimeEdits: Array<{
   createdAt: string;
 }> = [];
 
-function hydrateRace(base: RaceScoutingReport): RaceScoutingReport {
+const HALF_STAR_STEPS = [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5];
+
+function stateToRegion(state: string): RaceScoutingReport["region"] {
+  const s = state.toUpperCase();
+  if (["ME", "NH", "VT", "MA", "RI", "CT", "NY", "NJ", "PA"].includes(s)) return "Northeast";
+  if (["OH", "MI", "IN", "IL", "WI", "MN", "IA", "MO", "ND", "SD", "NE", "KS"].includes(s))
+    return "Midwest";
+  if (
+    ["DE", "MD", "DC", "VA", "WV", "NC", "SC", "GA", "FL", "KY", "TN", "AL", "MS", "AR", "LA", "OK", "TX"].includes(
+      s
+    )
+  )
+    return "South";
+  return "West";
+}
+
+function hydrateSeedRace(base: RaceScoutingReport): RaceScoutingReport {
   const extraReviews = runtimeReviewsBySlug.get(base.slug) ?? [];
   if (extraReviews.length === 0) return base;
 
@@ -35,12 +74,213 @@ function hydrateRace(base: RaceScoutingReport): RaceScoutingReport {
   };
 }
 
+function buildHistogramFromReviews(revs: RaceReview[]): RatingHistogramBucket[] {
+  const counts = new Map<number, number>();
+  for (const step of HALF_STAR_STEPS) counts.set(step, 0);
+  for (const r of revs) {
+    const rounded = Math.max(0.5, Math.min(5, Math.round(r.ratingOverall * 2) / 2));
+    counts.set(rounded, (counts.get(rounded) ?? 0) + 1);
+  }
+  return HALF_STAR_STEPS.map((stars) => ({ stars, count: counts.get(stars) ?? 0 }));
+}
+
+/**
+ * Loads full RaceScoutingReport rows from PostgreSQL when DATABASE_URL is configured.
+ * Falls back gracefully to curated seed data if DB is empty or unreachable.
+ */
+async function loadRacesFromPostgres(): Promise<RaceScoutingReport[] | null> {
+  const db = getDb();
+  if (!db) return null;
+
+  try {
+    const seriesRows = await db.select().from(raceSeries);
+    if (seriesRows.length === 0) return null;
+
+    const [editionRows, eventRows, courseRows, weatherRows, reviewRows] = await Promise.all([
+      db.select().from(raceEditions).orderBy(desc(raceEditions.year)),
+      db.select().from(raceEvents),
+      db.select().from(raceCourses),
+      db.select().from(raceWeatherProfiles),
+      db.select().from(reviews).orderBy(desc(reviews.createdAt)),
+    ]);
+
+    return seriesRows.map((s) => {
+      const edition = editionRows.find((e) => e.seriesId === s.id);
+      const events = eventRows.filter((e) => e.seriesId === s.id);
+      const course = courseRows.find((c) => c.seriesId === s.id);
+      const weather = weatherRows.find((w) => w.seriesId === s.id);
+      const revs: RaceReview[] = reviewRows
+        .filter((r) => r.seriesId === s.id)
+        .map((r) => ({
+          id: r.id,
+          seriesId: r.seriesId,
+          editionYear: r.editionYear,
+          distanceCategory: r.distanceCategory,
+          runnerName: r.runnerName,
+          runnerLocation: r.runnerLocation ?? undefined,
+          finishTimeSec: r.finishTimeSec ?? undefined,
+          wasPr: r.wasPr,
+          wouldRunAgain: r.wouldRunAgain,
+          likedRace: r.likedRace,
+          isRerun: r.isRerun,
+          likesCount: r.likesCount,
+          ratingOverall: r.ratingOverall,
+          ratingCourseTruth: r.ratingCourseTruth,
+          ratingCrowdSupport: r.ratingCrowdSupport,
+          ratingLogistics: r.ratingLogistics,
+          ratingAidStations: r.ratingAidStations,
+          ratingSwagMedal: r.ratingSwagMedal,
+          watchDistanceMi: r.watchDistanceMi ?? undefined,
+          headline: r.headline,
+          pros: r.pros,
+          cons: r.cons,
+          raceMorningTip: r.raceMorningTip,
+          createdAt: r.createdAt.toISOString(),
+        }));
+
+      const fallbackSeed = SEED_RACES.find((seed) => seed.slug === s.slug);
+      const dimAvg = computeDimensionAverages(revs);
+      const hist =
+        revs.length >= 10
+          ? buildHistogramFromReviews(revs)
+          : fallbackSeed?.ratingHistogram ?? buildHistogramFromReviews(revs);
+
+      return {
+        id: s.id,
+        slug: s.slug,
+        name: s.name,
+        city: s.city,
+        state: s.state,
+        region: stateToRegion(s.state),
+        latitude: s.latitude,
+        longitude: s.longitude,
+        surfaceType: s.surfaceType,
+        courseShape: s.courseShape,
+        isBqQualifier: s.isBqQualifier,
+        isUsatfCertified: s.isUsatfCertified,
+        isCuratedTop100: s.isCuratedTop100,
+        externalSource: (s.externalSource as RaceScoutingReport["externalSource"]) ?? "curated",
+        websiteUrl: s.websiteUrl ?? "",
+        heroTagline: s.heroTagline,
+        courseSummary: s.courseSummary,
+        parkingNotes: s.parkingNotes,
+        shuttleNotes: s.shuttleNotes,
+        portaPottyNotes: s.portaPottyNotes,
+        aidStationNotes: s.aidStationNotes,
+        medalSwagNotes: s.medalSwagNotes,
+        prScore: s.prScore,
+        overallRating: s.overallRating || fallbackSeed?.overallRating || 0,
+        reviewCount: revs.length,
+        totalLogsCount: fallbackSeed?.totalLogsCount ?? revs.length,
+        totalLikesCount: fallbackSeed?.totalLikesCount ?? 0,
+        ratingHistogram: hist,
+        nextEdition: {
+          year: edition?.year ?? 2027,
+          raceDate: edition?.raceDate ?? "2027-10-10",
+          registrationUrl: edition?.registrationUrl ?? s.websiteUrl ?? "",
+          affiliateUrl: edition?.affiliateUrl ?? edition?.registrationUrl ?? s.websiteUrl ?? "",
+          priceMinUsd: edition?.priceMinUsd ?? 100,
+          priceMaxUsd: edition?.priceMaxUsd ?? 150,
+          estimatedFinishers: edition?.estimatedFinishers ?? 2500,
+          status: (edition?.status as RaceScoutingReport["nextEdition"]["status"]) ?? "open",
+          runsignupRaceId: edition?.runsignupRaceId ?? undefined,
+        },
+        events: events.length
+          ? events.map((ev) => ({
+              id: ev.id,
+              name: ev.name,
+              distanceCategory: ev.distanceCategory,
+              distanceMiles: ev.distanceMiles,
+              startTimeLocal: ev.startTimeLocal ?? "07:00",
+              cutoffMinutes: ev.cutoffMinutes ?? 360,
+              elevationGainFt: ev.elevationGainFt,
+              elevationLossFt: ev.elevationLossFt,
+              netElevationFt: ev.netElevationFt,
+              maxGradePct: ev.maxGradePct,
+              avgWatchDistanceMi: ev.avgWatchDistanceMi ?? Number((ev.distanceMiles + 0.14).toFixed(2)),
+              prScore: ev.prScore,
+            }))
+          : fallbackSeed?.events ?? [
+              {
+                id: `ev-${s.slug}-default`,
+                name: "Half Marathon",
+                distanceCategory: "half_marathon",
+                distanceMiles: 13.1,
+                startTimeLocal: "07:30",
+                cutoffMinutes: 240,
+                elevationGainFt: 225,
+                elevationLossFt: 225,
+                netElevationFt: 0,
+                maxGradePct: 2.0,
+                avgWatchDistanceMi: 13.22,
+                prScore: s.prScore,
+              },
+            ],
+        weather: weather
+          ? {
+              sampleYears: weather.sampleYears,
+              avgStartTempF: weather.avgStartTempF,
+              avgFinishTempF: weather.avgFinishTempF,
+              avgHumidityPct: weather.avgHumidityPct,
+              precipChancePct: weather.precipChancePct,
+              avgWindMph: weather.avgWindMph,
+              heatRisk: weather.heatRisk as RaceScoutingReport["weather"]["heatRisk"],
+            }
+          : fallbackSeed?.weather ?? {
+              sampleYears: 5,
+              avgStartTempF: 50,
+              avgFinishTempF: 60,
+              avgHumidityPct: 65,
+              precipChancePct: 20,
+              avgWindMph: 8,
+              heatRisk: "ideal",
+            },
+        course: course
+          ? {
+              id: course.id,
+              distanceCategory: course.distanceCategory,
+              source: course.source,
+              geojson: course.geojson,
+              elevationProfile: course.elevationProfile,
+              totalGainFt: course.totalGainFt,
+              totalLossFt: course.totalLossFt,
+              netChangeFt: course.netChangeFt,
+              maxGradePct: course.maxGradePct,
+              measuredMiles: course.measuredMiles,
+              verified: course.verified,
+            }
+          : fallbackSeed?.course ?? {
+              id: `course-${s.slug}`,
+              distanceCategory: "marathon",
+              source: "curated",
+              geojson: { type: "LineString", coordinates: [[s.longitude, s.latitude], [s.longitude + 0.02, s.latitude + 0.02]] },
+              elevationProfile: [
+                { mile: 0, elevationFt: 400, gradePct: 0, lat: s.latitude, lng: s.longitude },
+                { mile: 13.1, elevationFt: 420, gradePct: 0.2, lat: s.latitude + 0.02, lng: s.longitude + 0.02 },
+              ],
+              totalGainFt: 250,
+              totalLossFt: 250,
+              netChangeFt: 0,
+              maxGradePct: 2,
+              measuredMiles: 13.2,
+              verified: false,
+            },
+        reviews: revs,
+        dimensionAverages: dimAvg,
+      };
+    });
+  } catch {
+    return null;
+  }
+}
+
 export function getDataSourceMode(): "postgres" | "curated-seed" {
   return hasDatabaseUrl() ? "postgres" : "curated-seed";
 }
 
 export async function listRaces(filters: RaceFilterParams = {}): Promise<RaceScoutingReport[]> {
-  let races = SEED_RACES.map(hydrateRace);
+  const pgRaces = await loadRacesFromPostgres();
+  let races = pgRaces ?? [...runtimeCommunityRaces, ...SEED_RACES].map(hydrateSeedRace);
 
   if (filters.query && filters.query.trim()) {
     const q = filters.query.trim().toLowerCase();
@@ -90,7 +330,29 @@ export async function listRaces(filters: RaceFilterParams = {}): Promise<RaceSco
     races = races.filter((r) => r.weather.avgStartTempF <= filters.maxStartTempF!);
   }
 
+  if (
+    typeof filters.nearLat === "number" &&
+    typeof filters.nearLng === "number" &&
+    typeof filters.radiusMiles === "number" &&
+    filters.radiusMiles > 0
+  ) {
+    races = races.filter(
+      (r) =>
+        distanceMilesBetween(filters.nearLat!, filters.nearLng!, r.latitude, r.longitude) <=
+        filters.radiusMiles!
+    );
+  }
+
   switch (filters.sort) {
+    case "nearest":
+      if (typeof filters.nearLat === "number" && typeof filters.nearLng === "number") {
+        races.sort(
+          (a, b) =>
+            distanceMilesBetween(filters.nearLat!, filters.nearLng!, a.latitude, a.longitude) -
+            distanceMilesBetween(filters.nearLat!, filters.nearLng!, b.latitude, b.longitude)
+        );
+      }
+      break;
     case "rating":
       races.sort((a, b) => b.overallRating - a.overallRating);
       break;
@@ -113,9 +375,8 @@ export async function listRaces(filters: RaceFilterParams = {}): Promise<RaceSco
 }
 
 export async function getRaceBySlug(slug: string): Promise<RaceScoutingReport | null> {
-  const found = SEED_RACES.find((r) => r.slug === slug);
-  if (!found) return null;
-  return hydrateRace(found);
+  const all = await listRaces();
+  return all.find((r) => r.slug === slug) ?? null;
 }
 
 export async function addReviewToRace(
@@ -124,7 +385,7 @@ export async function addReviewToRace(
     ratingOverall?: number;
   }
 ): Promise<RaceReview | null> {
-  const race = SEED_RACES.find((r) => r.slug === slug);
+  const race = await getRaceBySlug(slug);
   if (!race) return null;
 
   const computedFromDims =
@@ -154,17 +415,47 @@ export async function addReviewToRace(
     createdAt: new Date().toISOString(),
   };
 
+  const db = getDb();
+  if (db) {
+    try {
+      await db.insert(reviews).values({
+        id: review.id,
+        seriesId: race.id,
+        editionYear: review.editionYear,
+        distanceCategory: review.distanceCategory,
+        runnerName: review.runnerName,
+        runnerLocation: review.runnerLocation ?? null,
+        finishTimeSec: review.finishTimeSec ?? null,
+        wasPr: review.wasPr,
+        wouldRunAgain: review.wouldRunAgain,
+        likedRace: review.likedRace ?? true,
+        isRerun: review.isRerun ?? false,
+        likesCount: 0,
+        ratingOverall: review.ratingOverall,
+        ratingCourseTruth: review.ratingCourseTruth,
+        ratingCrowdSupport: review.ratingCrowdSupport,
+        ratingLogistics: review.ratingLogistics,
+        ratingAidStations: review.ratingAidStations,
+        ratingSwagMedal: review.ratingSwagMedal,
+        watchDistanceMi: review.watchDistanceMi ?? null,
+        headline: review.headline,
+        pros: review.pros,
+        cons: review.cons,
+        raceMorningTip: review.raceMorningTip,
+      });
+      await db
+        .update(raceSeries)
+        .set({ reviewCount: race.reviewCount + 1, updatedAt: new Date() })
+        .where(eq(raceSeries.id, race.id));
+      return review;
+    } catch {
+      // fallback to runtime map
+    }
+  }
+
   const existing = runtimeReviewsBySlug.get(slug) ?? [];
   runtimeReviewsBySlug.set(slug, [review, ...existing]);
   return review;
-}
-
-export async function listCuratedLists(): Promise<RaceList[]> {
-  return SEED_LISTS;
-}
-
-export async function getCuratedListBySlug(slug: string): Promise<RaceList | null> {
-  return SEED_LISTS.find((l) => l.slug === slug) ?? null;
 }
 
 export async function addEditSuggestion(params: {
@@ -179,8 +470,229 @@ export async function addEditSuggestion(params: {
     ...params,
     createdAt: new Date().toISOString(),
   };
+
+  const db = getDb();
+  if (db) {
+    try {
+      const race = await getRaceBySlug(params.slug);
+      await db.insert(raceEditSuggestions).values({
+        id: entry.id,
+        seriesId: race?.id ?? null,
+        submittedBy: params.submittedBy,
+        field: params.field,
+        proposedValue: params.proposedValue,
+        rationale: params.rationale,
+      });
+    } catch {
+      // fallback
+    }
+  }
+
   runtimeEdits.unshift(entry);
   return entry;
+}
+
+export interface SubmitCommunityRaceInput {
+  name: string;
+  city: string;
+  state: string;
+  raceDate: string;
+  distanceCategory: DistanceCategory;
+  websiteUrl: string;
+  isBqQualifier: boolean;
+  isUsatfCertified: boolean;
+  surfaceType: "road" | "trail" | "mixed";
+  courseShape: "loop" | "point_to_point" | "out_and_back";
+  elevationGainFt: number;
+  netElevationFt: number;
+  avgStartTempF: number;
+  parkingNotes: string;
+  courseSummary: string;
+  latitude: number;
+  longitude: number;
+  geojson?: CourseGeoJson;
+  elevationProfile?: ElevationPoint[];
+  measuredMiles?: number;
+}
+
+export async function submitCommunityRace(
+  input: SubmitCommunityRaceInput
+): Promise<RaceScoutingReport> {
+  const slug = `${input.name}-${input.city}-${input.state}`
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 72);
+
+  const distMiles = input.distanceCategory === "marathon" ? 26.2 : input.distanceCategory === "half_marathon" ? 13.1 : 6.21;
+  const prScore = computePrScore({
+    distanceMiles: distMiles,
+    totalGainFt: input.elevationGainFt,
+    netChangeFt: input.netElevationFt,
+    avgStartTempF: input.avgStartTempF,
+    avgHumidityPct: 62,
+    isUsatfCertified: input.isUsatfCertified,
+  });
+
+  const geojson: CourseGeoJson = input.geojson ?? {
+    type: "LineString",
+    coordinates: [
+      [input.longitude, input.latitude],
+      [input.longitude + 0.03, input.latitude + 0.02],
+      [input.longitude + 0.01, input.latitude + 0.04],
+      [input.longitude, input.latitude],
+    ],
+  };
+
+  const elevationProfile: ElevationPoint[] = input.elevationProfile ?? [
+    { mile: 0, elevationFt: 500, gradePct: 0, lat: input.latitude, lng: input.longitude },
+    {
+      mile: Number((distMiles * 0.5).toFixed(1)),
+      elevationFt: Math.round(500 + input.elevationGainFt * 0.45),
+      gradePct: 1.4,
+      lat: input.latitude + 0.02,
+      lng: input.longitude + 0.03,
+    },
+    {
+      mile: distMiles,
+      elevationFt: Math.round(500 + input.netElevationFt),
+      gradePct: -0.8,
+      lat: input.latitude,
+      lng: input.longitude,
+    },
+  ];
+
+  const report: RaceScoutingReport = {
+    id: `series-community-${Date.now()}`,
+    slug,
+    name: input.name.trim(),
+    city: input.city.trim(),
+    state: input.state.trim().toUpperCase(),
+    region: stateToRegion(input.state),
+    latitude: input.latitude,
+    longitude: input.longitude,
+    surfaceType: input.surfaceType,
+    courseShape: input.courseShape,
+    isBqQualifier: input.isBqQualifier,
+    isUsatfCertified: input.isUsatfCertified,
+    isCuratedTop100: false,
+    externalSource: "community",
+    websiteUrl: input.websiteUrl,
+    heroTagline: `Community-submitted ${input.city}, ${input.state.toUpperCase()} course scouting report.`,
+    courseSummary: input.courseSummary,
+    parkingNotes: input.parkingNotes,
+    shuttleNotes: "Community verified — suggest edits if shuttle staging changes.",
+    portaPottyNotes: "Add your first review to help rate race-morning staging!",
+    aidStationNotes: "Standard hydration & aid support along course.",
+    medalSwagNotes: "Finisher medal & race shirt included with registration.",
+    prScore,
+    overallRating: 4.5,
+    reviewCount: 0,
+    totalLogsCount: 1,
+    totalLikesCount: 1,
+    ratingHistogram: HALF_STAR_STEPS.map((stars) => ({ stars, count: stars === 4.5 ? 1 : 0 })),
+    nextEdition: {
+      year: Number.parseInt(input.raceDate.slice(0, 4), 10) || 2027,
+      raceDate: input.raceDate,
+      registrationUrl: input.websiteUrl,
+      affiliateUrl: input.websiteUrl,
+      priceMinUsd: 85,
+      priceMaxUsd: 125,
+      estimatedFinishers: 1200,
+      status: "open",
+    },
+    events: [
+      {
+        id: `ev-${slug}-primary`,
+        name: input.distanceCategory === "marathon" ? "Full Marathon" : "Half Marathon",
+        distanceCategory: input.distanceCategory,
+        distanceMiles: distMiles,
+        startTimeLocal: "07:00",
+        cutoffMinutes: input.distanceCategory === "marathon" ? 390 : 240,
+        elevationGainFt: input.elevationGainFt,
+        elevationLossFt: Math.max(0, input.elevationGainFt - input.netElevationFt),
+        netElevationFt: input.netElevationFt,
+        maxGradePct: 3.0,
+        avgWatchDistanceMi: input.measuredMiles ?? Number((distMiles + 0.14).toFixed(2)),
+        prScore,
+      },
+    ],
+    weather: {
+      sampleYears: 5,
+      avgStartTempF: input.avgStartTempF,
+      avgFinishTempF: input.avgStartTempF + 10,
+      avgHumidityPct: 62,
+      precipChancePct: 20,
+      avgWindMph: 7,
+      heatRisk: input.avgStartTempF <= 53 ? "ideal" : input.avgStartTempF <= 61 ? "moderate" : "warm",
+    },
+    course: {
+      id: `course-${slug}`,
+      distanceCategory: input.distanceCategory,
+      source: input.geojson ? "user_gpx" : "curated",
+      geojson,
+      elevationProfile,
+      totalGainFt: input.elevationGainFt,
+      totalLossFt: Math.max(0, input.elevationGainFt - input.netElevationFt),
+      netChangeFt: input.netElevationFt,
+      maxGradePct: 3.0,
+      measuredMiles: input.measuredMiles ?? Number((distMiles + 0.14).toFixed(2)),
+      verified: Boolean(input.geojson),
+    },
+    reviews: [],
+    dimensionAverages: {
+      courseTruth: 4.5,
+      crowdSupport: 4.0,
+      logistics: 4.5,
+      aidStations: 4.5,
+      swagMedal: 4.0,
+      wouldRunAgainPct: 100,
+    },
+  };
+
+  runtimeCommunityRaces.unshift(report);
+  return report;
+}
+
+export async function listCuratedLists(): Promise<RaceList[]> {
+  const db = getDb();
+  if (db) {
+    try {
+      const lists = await db.select().from(raceLists);
+      if (lists.length > 0) {
+        const items = await db.select().from(raceListItems);
+        const series = await db.select({ id: raceSeries.id, slug: raceSeries.slug }).from(raceSeries);
+        const slugById = new Map(series.map((s) => [s.id, s.slug]));
+        return lists.map((l) => ({
+          id: l.id,
+          slug: l.slug,
+          title: l.title,
+          description: l.description,
+          curatorName: l.curatorName,
+          curatorHandle: l.curatorHandle,
+          isRanked: l.isRanked,
+          tags: l.tags,
+          likesCount: l.likesCount,
+          createdAt: l.createdAt.toISOString(),
+          items: items
+            .filter((i) => i.listId === l.id)
+            .sort((a, b) => a.position - b.position)
+            .map((i) => ({
+              raceSlug: slugById.get(i.seriesId) ?? i.seriesId,
+              curatorNote: i.curatorNote ?? undefined,
+            })),
+        }));
+      }
+    } catch {
+      // fall back to SEED_LISTS
+    }
+  }
+  return SEED_LISTS;
+}
+
+export async function getCuratedListBySlug(slug: string): Promise<RaceList | null> {
+  const lists = await listCuratedLists();
+  return lists.find((l) => l.slug === slug) ?? null;
 }
 
 export function getRuntimeEditSuggestions(slug?: string) {

@@ -39,6 +39,7 @@ export interface NormalizedRunSignupRace {
   country: string;
   raceDate: string;
   year: number;
+  descriptionExcerpt: string;
   registrationUrl: string;
   affiliateUrl: string;
   priceMinUsd: number | null;
@@ -49,6 +50,47 @@ export interface NormalizedRunSignupRace {
     distanceMiles: number;
     startTimeLocal: string | null;
   }>;
+}
+
+const NOISE_RACE_PATTERNS = [
+  /\bvirtual\b/i,
+  /\bcharity\s+(team|bib|entry|partner|program)\b/i,
+  /\bteam\s+(determination|in\s+training|world\s+vision|for\s+kids|rmhc)\b/i,
+  /\bsemper\s+fi\b/i,
+  /\breservation\s+system\b/i,
+  /\bfundraising\s+(team|portal|page)\b/i,
+  /\btraining\s+(program|group|clinic|plan)\b/i,
+  /\b(volunteer\s+registration|parking\s+pass|bus\s+pass|expo\s+only|membership)\b/i,
+];
+
+/**
+ * Filters out charity fundraising sub-portals, virtual challenges, training groups,
+ * and auxiliary pass pages that pollute RunSignup directory results.
+ */
+export function isNoiseRunSignupRace(name: string, description?: string): boolean {
+  if (NOISE_RACE_PATTERNS.some((re) => re.test(name))) {
+    return true;
+  }
+  if (description && /\b(this is a virtual (race|run|event)|charity team registration)\b/i.test(description)) {
+    return true;
+  }
+  return false;
+}
+
+export function stripHtmlToExcerpt(html?: string, maxLen = 280): string {
+  if (!html) return "";
+  const plain = html
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (plain.length <= maxLen) return plain;
+  return `${plain.slice(0, maxLen - 1).trimEnd()}…`;
 }
 
 export interface RunSignupSyncOptions {
@@ -156,6 +198,7 @@ export function normalizeRunSignupRace(
 ): NormalizedRunSignupRace | null {
   const r = raw.race;
   if (!r || !r.name || !r.next_date) return null;
+  if (isNoiseRunSignupRace(r.name, r.description)) return null;
 
   const city = r.address?.city?.trim() || "Unknown";
   const state = r.address?.state?.trim() || "US";
@@ -187,12 +230,13 @@ export function normalizeRunSignupRace(
     externalSeriesKey: buildCanonicalSeriesKey(r.name, city, state),
     slug: slugifyRaceName(r.name, city, state),
     runsignupRaceId: r.race_id,
-    name: r.name.replace(/\s*\b20\d{2}\b\s*/g, " ").trim(),
+    name: r.name.replace(/\s*\b20\d{2}\b\s*/g, " ").replace(/\s+/g, " ").trim(),
     city,
     state,
     country,
     raceDate,
     year,
+    descriptionExcerpt: stripHtmlToExcerpt(r.description, 260),
     registrationUrl,
     affiliateUrl: buildRunSignupAffiliateUrl(registrationUrl, affiliateToken),
     priceMinUsd: fees.length ? Math.min(...fees) : null,

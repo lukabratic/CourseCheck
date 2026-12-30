@@ -171,7 +171,16 @@ export function ListCard({
         <div className="flex items-center justify-between text-xs">
           <span className="text-slate-500">
             by <strong className="text-slate-800">{list.curatorName}</strong>{" "}
-            <span className="text-slate-400">{list.curatorHandle}</span>
+            {!list.isCustom ? (
+              <Link
+                href={`/runners/${list.curatorHandle.replace(/^@/, "")}`}
+                className="text-orange-600 hover:underline font-medium"
+              >
+                {list.curatorHandle}
+              </Link>
+            ) : (
+              <span className="text-slate-400">{list.curatorHandle}</span>
+            )}
           </span>
 
           <button

@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import type { DistanceCategory, RaceScoutingReport } from "@/lib/types";
 import { formatDistanceLabel } from "@/lib/types";
+import { distanceMilesBetween, findMetroHub, US_METRO_HUBS } from "@/lib/geo";
 import { HalfStarDisplay } from "@/components/HalfStarRating";
 import { HeatRiskPill, PrScoreBadge } from "@/components/PrScoreBadge";
 import { RaceMap } from "@/components/RaceMap";
@@ -49,7 +50,9 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
   const [region, setRegion] = useState<string>("all");
   const [bqOnly, setBqOnly] = useState(false);
   const [maxGain, setMaxGain] = useState<number>(3000);
-  const [sort, setSort] = useState<"pr_score" | "rating" | "date" | "flattest" | "crowds">("pr_score");
+  const [nearHubKey, setNearHubKey] = useState<string>("");
+  const [radiusMiles, setRadiusMiles] = useState<number>(0);
+  const [sort, setSort] = useState<"pr_score" | "rating" | "date" | "flattest" | "crowds" | "nearest">("pr_score");
   const [activePreset, setActivePreset] = useState<PresetId>("all");
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
 
@@ -90,6 +93,8 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
     }
   }
 
+  const nearHub = useMemo(() => findMetroHub(nearHubKey), [nearHubKey]);
+
   const filteredRaces = useMemo(() => {
     let list = [...initialRaces];
 
@@ -118,6 +123,12 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
 
     list = list.filter((r) => r.course.totalGainFt <= maxGain);
 
+    if (nearHub && radiusMiles > 0) {
+      list = list.filter(
+        (r) => distanceMilesBetween(nearHub.lat, nearHub.lng, r.latitude, r.longitude) <= radiusMiles
+      );
+    }
+
     if (activePreset === "cool_fall") {
       list = list.filter((r) => {
         const month = Number.parseInt(r.nextEdition.raceDate.slice(5, 7), 10);
@@ -130,6 +141,12 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
     }
 
     list.sort((a, b) => {
+      if (sort === "nearest" && nearHub) {
+        return (
+          distanceMilesBetween(nearHub.lat, nearHub.lng, a.latitude, a.longitude) -
+          distanceMilesBetween(nearHub.lat, nearHub.lng, b.latitude, b.longitude)
+        );
+      }
       if (sort === "rating") return b.overallRating - a.overallRating;
       if (sort === "date") return a.nextEdition.raceDate.localeCompare(b.nextEdition.raceDate);
       if (sort === "flattest") return a.course.totalGainFt - b.course.totalGainFt;
@@ -138,7 +155,7 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
     });
 
     return list;
-  }, [initialRaces, query, distance, region, bqOnly, maxGain, sort, activePreset, getRaceState]);
+  }, [initialRaces, query, distance, region, bqOnly, maxGain, sort, activePreset, getRaceState, nearHub, radiusMiles]);
 
   const selectedRace = filteredRaces.find((r) => r.slug === selectedSlug) ?? null;
 
@@ -243,6 +260,7 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
               <option value="rating">Sort: Runner Rating</option>
               <option value="crowds">Sort: Crowd Support</option>
               <option value="date">Sort: Soonest Date</option>
+              {nearHub && <option value="nearest">Sort: Nearest to {nearHub.label}</option>}
             </select>
           </div>
 
@@ -260,23 +278,59 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-100 text-xs text-slate-600">
-          <div className="flex items-center gap-3">
-            <span className="inline-flex items-center gap-1 font-semibold text-slate-700">
-              <Filter className="w-3.5 h-3.5 text-orange-600" />
-              Max Climb:
-            </span>
-            <input
-              type="range"
-              min={200}
-              max={2500}
-              step={100}
-              value={maxGain}
-              onChange={(e) => setMaxGain(Number(e.target.value))}
-              className="w-32 sm:w-44 accent-orange-600"
-            />
-            <span className="font-bold text-slate-900">
-              {maxGain >= 2500 ? "Any climb" : `<= ${maxGain.toLocaleString()} ft`}
-            </span>
+          <div className="flex flex-wrap items-center gap-4">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1 font-semibold text-slate-700">
+                <Filter className="w-3.5 h-3.5 text-orange-600" />
+                Max Climb:
+              </span>
+              <input
+                type="range"
+                min={200}
+                max={2500}
+                step={100}
+                value={maxGain}
+                onChange={(e) => setMaxGain(Number(e.target.value))}
+                className="w-28 sm:w-36 accent-orange-600"
+              />
+              <span className="font-bold text-slate-900">
+                {maxGain >= 2500 ? "Any" : `<= ${maxGain.toLocaleString()} ft`}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="font-semibold text-slate-700">Near:</span>
+              <select
+                value={nearHubKey}
+                onChange={(e) => {
+                  setNearHubKey(e.target.value);
+                  if (e.target.value && radiusMiles === 0) setRadiusMiles(500);
+                  if (!e.target.value) setRadiusMiles(0);
+                }}
+                className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-medium"
+                aria-label="Filter near metro city"
+              >
+                <option value="">Any US City</option>
+                {US_METRO_HUBS.map((h) => (
+                  <option key={h.key} value={h.key}>
+                    {h.label}
+                  </option>
+                ))}
+              </select>
+              {nearHub && (
+                <select
+                  value={radiusMiles}
+                  onChange={(e) => setRadiusMiles(Number(e.target.value))}
+                  className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-orange-700"
+                  aria-label="Radius in miles"
+                >
+                  <option value={0}>Any distance</option>
+                  <option value={250}>Within 250 mi</option>
+                  <option value={500}>Within 500 mi</option>
+                  <option value={1000}>Within 1,000 mi</option>
+                </select>
+              )}
+            </div>
           </div>
           <div className="font-semibold text-slate-700">
             Showing <span className="text-orange-600">{filteredRaces.length}</span> scouting reports
@@ -342,6 +396,11 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
                         <span className="inline-flex items-center gap-1">
                           <MapPin className="w-3.5 h-3.5 text-slate-400" />
                           {race.city}, {race.state}
+                          {nearHub && (
+                            <span className="text-orange-600 font-bold">
+                              · {distanceMilesBetween(nearHub.lat, nearHub.lng, race.latitude, race.longitude)} mi
+                            </span>
+                          )}
                         </span>
                         <span className="inline-flex items-center gap-1">
                           <Calendar className="w-3.5 h-3.5 text-slate-400" />

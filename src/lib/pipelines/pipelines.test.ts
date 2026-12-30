@@ -10,7 +10,9 @@ import {
   buildCanonicalSeriesKey,
   buildRunSignupAffiliateUrl,
   classifyEventDistance,
+  isNoiseRunSignupRace,
   normalizeRunSignupRace,
+  stripHtmlToExcerpt,
 } from "./runsignup";
 import { classifyHeatRisk } from "./weather";
 
@@ -123,6 +125,22 @@ test("RunSignup distance classifier and race normalizer map Half and Full Marath
   assert.equal(normalized.priceMaxUsd, 115);
   assert.equal(normalized.events.length, 2);
   assert.match(normalized.affiliateUrl, /aflt_token=CC_AFF_01/);
+});
+
+test("RunSignup noise filter drops charity portals and virtual runs while keeping real races", () => {
+  assert.equal(
+    isNoiseRunSignupRace("Bank of America Chicago Marathon ACS Team DetermiNation Reservation System"),
+    true
+  );
+  assert.equal(
+    isNoiseRunSignupRace("Bank of America Chicago Marathon Semper Fi & America's Fund Team"),
+    true
+  );
+  assert.equal(isNoiseRunSignupRace("2026 Virtual Summer Half Marathon"), true);
+  assert.equal(isNoiseRunSignupRace("Chicagoland Spring Marathon & Half Marathon"), false);
+
+  const excerpt = stripHtmlToExcerpt("<p>Fast &amp; flat <strong>lakefront</strong> course!</p>");
+  assert.equal(excerpt, "Fast & flat lakefront course!");
 });
 
 test("Weather heat risk classifier categorizes start conditions accurately", () => {

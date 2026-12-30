@@ -60,6 +60,32 @@ export interface CourseGeoJson {
 }
 
 /**
+ * Registered CourseCheck runners (supports email/handle auth + optional Strava OAuth).
+ */
+export const users = pgTable(
+  "users",
+  {
+    id: text("id").primaryKey(),
+    email: text("email").notNull(),
+    name: text("name").notNull(),
+    handle: text("handle").notNull(),
+    homeCity: text("home_city"),
+    homeState: text("home_state"),
+    bio: text("bio").notNull().default(""),
+    stravaAthleteId: text("strava_athlete_id"),
+    stravaAccessToken: text("strava_access_token"),
+    stravaRefreshToken: text("strava_refresh_token"),
+    stravaExpiresAt: integer("strava_expires_at"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("users_email_idx").on(table.email),
+    uniqueIndex("users_handle_idx").on(table.handle),
+  ]
+);
+
+/**
  * Canonical Race Series — persists across annual editions so reviews,
  * GPX routes, historical weather, and PR logs never reset year-to-year.
  */

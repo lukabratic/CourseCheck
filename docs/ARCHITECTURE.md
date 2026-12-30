@@ -66,6 +66,5 @@ Implemented in `src/lib/pipelines/gpx.ts` and shared across ingestion and live G
 
 ## 4. Roadmap
 
-- **Phase 1 (Implemented in MVP):** Canonical schema + PostGIS setup, RunSignup API client & CLI sync, Open-Meteo historical weather enricher, GPX analyzer, Race Finder + MapLibre map, Race Scouting Report page, GPX Lab, Amateur PR Passport, and structured review submission.
-- **Phase 2:** Auth (Google / Magic Link / Strava OAuth), persistent user accounts & PR verification, one-click Strava activity import, GPX aggregation across multiple runners to compute median course profile & Watch Tax.
-- **Phase 3:** Race Director self-serve claim portal, moderation dashboard for wiki edits, automated nightly cron sync for all 50 states, and "Find My Next PR Race" recommendation wizard.
+- **Phase 1 & Phase 2 (Implemented):** Canonical `Series → Editions → Events` schema + PostGIS setup, Drizzle PostgreSQL repository with zero-config seed fallback, RunSignup API + affiliate sync, Open-Meteo historical weather enricher, GPX privacy-scrubbing analyzer, Letterboxd-style half-star ratings, histograms, Ran/Like/Bucket List interactions, Four Favorites & Public Runner Profiles (`/runners/[handle]`), Curated & Custom Community Lists (`/lists`), Signed HTTP-only session Auth (`/api/auth/*`), Strava OAuth2 & 1-click race activity auto-matcher (`/api/strava/*`), Smart PR Race Matcher (`/pr-finder`), Metro Hub + Radius search, and Community Wiki Race Submission (`/submit-race`).
+- **Phase 3 (Next):** Race Director self-serve claim portal, moderation dashboard for wiki edits, multi-runner GPX median consensus aggregation, and automated nightly RunSignup cron sync across all 50 states.

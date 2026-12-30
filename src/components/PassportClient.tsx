@@ -21,6 +21,7 @@ import { formatDistanceLabel, formatDurationSec, formatPacePerMile } from "@/lib
 import { HalfStarDisplay, HalfStarPicker } from "@/components/HalfStarRating";
 import { ListCard, RacePosterTile } from "@/components/ListCard";
 import { useRunnerStore } from "@/components/RunnerStoreProvider";
+import { StravaImportPanel } from "@/components/StravaImportPanel";
 
 const DISTANCES_FOR_PR: Array<{ cat: DistanceCategory; miles: number; label: string }> = [
   { cat: "marathon", miles: 26.2, label: "Marathon (26.2)" },
@@ -359,6 +360,8 @@ export function PassportClient({ races }: { races: RaceScoutingReport[] }) {
       )}
 
       {/* Letterboxd Row: Four Favorites Shelf + Your Rating Curve */}
+      <StravaImportPanel />
+
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         <div className="lg:col-span-8 bg-white rounded-3xl border border-slate-200 p-6 space-y-4">
           <div className="flex items-center justify-between">

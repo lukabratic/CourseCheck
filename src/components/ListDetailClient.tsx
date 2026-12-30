@@ -147,7 +147,16 @@ export function ListDetailClient({
           <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-slate-500">
             <span>
               Curated by <strong className="text-slate-900">{list.curatorName}</strong>{" "}
-              {list.curatorHandle}
+              {!list.isCustom ? (
+                <Link
+                  href={`/runners/${list.curatorHandle.replace(/^@/, "")}`}
+                  className="text-orange-600 hover:underline font-semibold"
+                >
+                  {list.curatorHandle}
+                </Link>
+              ) : (
+                <span>{list.curatorHandle}</span>
+              )}
             </span>
             <button
               type="button"

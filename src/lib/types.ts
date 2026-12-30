@@ -180,7 +180,51 @@ export interface RaceFilterParams {
   maxGainFt?: number;
   minPrScore?: number;
   maxStartTempF?: number;
-  sort?: "pr_score" | "rating" | "date" | "flattest" | "crowds";
+  nearLat?: number;
+  nearLng?: number;
+  radiusMiles?: number;
+  sort?: "pr_score" | "rating" | "date" | "flattest" | "crowds" | "nearest";
+}
+
+export interface RunnerSessionUser {
+  id: string;
+  email: string;
+  name: string;
+  handle: string;
+  homeCity?: string;
+  homeState?: string;
+  bio?: string;
+  stravaConnected: boolean;
+}
+
+export interface StravaRaceCandidate {
+  stravaActivityId: string;
+  name: string;
+  startDate: string; // YYYY-MM-DD
+  distanceMiles: number;
+  movingTimeSec: number;
+  elevationGainFt: number;
+  city?: string;
+  state?: string;
+  startLat?: number;
+  startLng?: number;
+  inferredCategory: DistanceCategory;
+  matchedRaceSlug?: string;
+  matchedRaceName?: string;
+  watchTaxMiles?: number;
+  hasGpxStream: boolean;
+}
+
+export interface PublicRunnerProfile {
+  handle: string;
+  name: string;
+  location: string;
+  bio: string;
+  stravaConnected: boolean;
+  fourFavorites: string[];
+  racesRunSlugs: string[];
+  bucketListSlugs: string[];
+  diaryLogs: RunnerRaceLogEntry[];
 }
 
 export interface RunnerRaceLogEntry {
