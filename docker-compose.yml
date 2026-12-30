@@ -1,0 +1,17 @@
+services:
+  postgres:
+    image: postgis/postgis:16-3.4-alpine
+    container_name: coursecheck-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: coursecheck
+      POSTGRES_PASSWORD: coursecheck
+      POSTGRES_DB: coursecheck
+    ports:
+      - "5432:5432"
+    volumes:
+      - coursecheck_pgdata:/var/lib/postgresql/data
+      - ./drizzle/0000_postgis_extensions.sql:/docker-entrypoint-initdb.d/01-postgis.sql:ro
+
+volumes:
+  coursecheck_pgdata:
