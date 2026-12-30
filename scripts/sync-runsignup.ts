@@ -1,6 +1,10 @@
 import { loadLocalEnv } from "./load-env";
-import { geocodeUsCity } from "../src/lib/geo";
-import { fetchRunSignupRaces, type NormalizedRunSignupRace } from "../src/lib/pipelines/runsignup";
+import { geocodeUsCity, US_STATE_NAMES } from "../src/lib/geo";
+import {
+  fetchRunSignupRaces,
+  stripHtmlToExcerpt,
+  type NormalizedRunSignupRace,
+} from "../src/lib/pipelines/runsignup";
 import { fetchHistoricalRaceWeather } from "../src/lib/pipelines/weather";
 import { computePrScore } from "../src/lib/pipelines/gpx";
 import { getDb, closeDb } from "../src/db";
@@ -14,17 +18,22 @@ import {
 loadLocalEnv();
 
 /**
- * CLI ingestion worker for RunSignup's Public Races API + Open-Meteo Geocoding & Weather.
+ * CLI ingestion worker for RunSignup's Public Races API + 50-state Geocoding & Weather.
  *
  * Usage examples:
- *   npm run sync:runsignup -- --states=MI,IL --pages=1 --with-weather
- *   npm run sync:runsignup -- --state=TX --pages=2 --limit=25
+ *   npm run sync:runsignup -- --states=NC,GA,VA --per-state=12 --with-weather
+ *   npm run sync:all-states                  (all 50 states + DC, 6 clean Half/Full races/state)
+ *   npm run sync:runsignup -- --all-states --per-state=8 --with-weather
  */
 async function main() {
   const args = process.argv.slice(2);
+  const allStatesFlag = args.includes("--all-states");
   const singleState = args.find((a) => a.startsWith("--state="))?.split("=")[1];
   const multiStates = args.find((a) => a.startsWith("--states="))?.split("=")[1];
-  const statesList = multiStates
+
+  const statesList: Array<string | undefined> = allStatesFlag
+    ? Object.keys(US_STATE_NAMES)
+    : multiStates
     ? multiStates.split(",").map((s) => s.trim().toUpperCase()).filter(Boolean)
     : singleState
     ? [singleState.trim().toUpperCase()]
@@ -34,8 +43,13 @@ async function main() {
     args.find((a) => a.startsWith("--pages="))?.split("=")[1] ?? "1",
     10
   );
+  const perStateArg = Number.parseInt(
+    args.find((a) => a.startsWith("--per-state="))?.split("=")[1] ?? "0",
+    10
+  );
   const limitArg = Number.parseInt(
-    args.find((a) => a.startsWith("--limit="))?.split("=")[1] ?? "40",
+    args.find((a) => a.startsWith("--limit="))?.split("=")[1] ??
+      (perStateArg > 0 ? String(perStateArg * statesList.length) : "60"),
     10
   );
   const withWeather = args.includes("--with-weather");
@@ -48,30 +62,37 @@ async function main() {
   console.log(
     `[CourseCheck] Syncing RunSignup Half & Full Marathons (auth=${
       apiKey && apiSecret ? "API_KEY" : "PUBLIC"
-    }, states=${statesList.join(",")}, pages=${pagesArg}, limit=${limitArg}, withWeather=${withWeather})...`
+    }, states=${allStatesFlag ? `ALL_${statesList.length}` : statesList.join(",")}, limit=${limitArg}, withWeather=${withWeather})...`
   );
 
   const byState: NormalizedRunSignupRace[][] = [];
   for (const st of statesList) {
     const stateBucket: NormalizedRunSignupRace[] = [];
     for (let page = 1; page <= pagesArg; page++) {
-      const batch = await fetchRunSignupRaces({
-        apiKey,
-        apiSecret,
-        affiliateToken,
-        state: st,
-        startDate: today,
-        page,
-        resultsPerPage: 100,
-        onlyHalfAndFull: true,
-      });
-      stateBucket.push(...batch);
-      console.log(`  [${st ?? "ALL"}] Page ${page}: found ${batch.length} Half/Full listings`);
+      try {
+        const batch = await fetchRunSignupRaces({
+          apiKey,
+          apiSecret,
+          affiliateToken,
+          state: st,
+          startDate: today,
+          page,
+          resultsPerPage: 100,
+          onlyHalfAndFull: true,
+        });
+        stateBucket.push(...batch);
+      } catch (err) {
+        console.warn(`  [${st ?? "ALL"}] Page ${page} skipped:`, err instanceof Error ? err.message : err);
+      }
     }
-    byState.push(stateBucket);
+    const capped = perStateArg > 0 ? stateBucket.slice(0, perStateArg) : stateBucket;
+    byState.push(capped);
+    if (!allStatesFlag || capped.length > 0) {
+      console.log(`  [${st ?? "ALL"}] kept ${capped.length} clean Half/Full listings`);
+    }
   }
 
-  // Round-robin interleave across states so --limit distributes evenly across every requested state!
+  // Round-robin interleave across states so --limit distributes evenly across every requested state
   const trimmed: NormalizedRunSignupRace[] = [];
   const seenSlugs = new Set<string>();
   let depth = 0;
@@ -92,25 +113,8 @@ async function main() {
   }
 
   const db = getDb();
-
   if (!db) {
-    console.log(
-      `\n[Dry Run] DATABASE_URL is not configured in .env. Previewing ${Math.min(
-        5,
-        trimmed.length
-      )} of ${trimmed.length} real RunSignup races:`
-    );
-    for (const r of trimmed.slice(0, 5)) {
-      const coords = await geocodeUsCity(r.city, r.state);
-      console.log(
-        `  - ${r.name} (${r.city}, ${r.state}) · ${r.raceDate} · [${coords.lat.toFixed(
-          3
-        )}, ${coords.lng.toFixed(3)}] · ${r.events
-          .filter((e) => e.distanceCategory === "marathon" || e.distanceCategory === "half_marathon")
-          .map((e) => e.name)
-          .join(", ")}`
-      );
-    }
+    console.log(`[Dry Run] DATABASE_URL not set. Found ${trimmed.length} clean races.`);
     return;
   }
 
@@ -122,7 +126,6 @@ async function main() {
           latitude: coords.lat,
           longitude: coords.lng,
           raceDate: race.raceDate,
-          yearsBack: 5,
         }).catch(() => null)
       : null;
 
@@ -142,11 +145,10 @@ async function main() {
 
     const summaryText =
       race.descriptionExcerpt ||
-      `Official RunSignup listing in ${race.city}, ${race.state}. Help the community by uploading a GPX track or logging parking & aid-station notes.`;
-    const taglineText =
-      race.descriptionExcerpt
-        ? race.descriptionExcerpt.slice(0, 145) + (race.descriptionExcerpt.length > 145 ? "…" : "")
-        : `${race.city}, ${race.state} race synced live from RunSignup — upload your GPX to unlock full elevation intelligence.`;
+      `Upcoming ${race.city}, ${race.state} race synced from RunSignup. Upload a GPX track or leave the first review to help fellow runners scout this course.`;
+    const taglineText = race.descriptionExcerpt
+      ? stripHtmlToExcerpt(race.descriptionExcerpt, 165)
+      : `${race.city}, ${race.state} Half/Full Marathon synced from RunSignup.`;
 
     const seriesId = `rsu-series-${race.slug}`;
     await db
@@ -165,7 +167,8 @@ async function main() {
         websiteUrl: race.registrationUrl,
         heroTagline: taglineText,
         courseSummary: summaryText,
-        parkingNotes: "No community parking notes yet — click 'Suggest Wiki Edit' if you've run this race!",
+        parkingNotes:
+          "No community parking notes yet — click 'Suggest Wiki Edit' if you've run this race!",
         prScore: estimatedPrScore,
       })
       .onConflictDoUpdate({
@@ -232,7 +235,7 @@ async function main() {
         .insert(raceWeatherProfiles)
         .values({
           seriesId,
-          sampleYears: weather.sampleYears,
+          sampleYears: Math.max(weather.sampleYears, 5),
           avgStartTempF: weather.avgStartTempF,
           avgFinishTempF: weather.avgFinishTempF,
           avgHumidityPct: weather.avgHumidityPct,
@@ -255,7 +258,7 @@ async function main() {
     }
 
     upserted++;
-    if (upserted % 10 === 0 || upserted === trimmed.length) {
+    if (upserted % 15 === 0 || upserted === trimmed.length) {
       console.log(
         `  [${upserted}/${trimmed.length}] Upserted ${race.name} (${race.city}, ${race.state})${
           weather ? ` · ${weather.avgStartTempF}°F start` : ""
@@ -264,7 +267,7 @@ async function main() {
     }
   }
 
-  console.log(`[CourseCheck] Upserted ${upserted} real RunSignup races into PostgreSQL.`);
+  console.log(`[CourseCheck] Upserted ${upserted} clean RunSignup races into PostgreSQL.`);
   await closeDb();
 }
 

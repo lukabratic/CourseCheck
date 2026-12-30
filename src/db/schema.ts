@@ -110,6 +110,7 @@ export const raceSeries = pgTable(
     externalSource: text("external_source").notNull().default("curated"), // runsignup | curated | community
     externalSeriesKey: text("external_series_key"),
     websiteUrl: text("website_url"),
+    officialCourseMapUrl: text("official_course_map_url"),
     heroTagline: text("hero_tagline").notNull().default(""),
     courseSummary: text("course_summary").notNull().default(""),
     parkingNotes: text("parking_notes").notNull().default(""),

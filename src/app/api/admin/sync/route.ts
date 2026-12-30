@@ -9,7 +9,11 @@ import {
 } from "@/db/schema";
 import { geocodeUsCity } from "@/lib/geo";
 import { computePrScore } from "@/lib/pipelines/gpx";
-import { fetchRunSignupRaces, type NormalizedRunSignupRace } from "@/lib/pipelines/runsignup";
+import {
+  fetchRunSignupRaces,
+  stripHtmlToExcerpt,
+  type NormalizedRunSignupRace,
+} from "@/lib/pipelines/runsignup";
 import { fetchHistoricalRaceWeather } from "@/lib/pipelines/weather";
 
 const adminSyncSchema = z.object({
@@ -114,7 +118,7 @@ export async function POST(request: Request) {
       race.descriptionExcerpt ||
       `Official RunSignup listing in ${race.city}, ${race.state}. Upload a GPX track or suggest logistics notes to enrich this page.`;
     const taglineText = race.descriptionExcerpt
-      ? race.descriptionExcerpt.slice(0, 145) + (race.descriptionExcerpt.length > 145 ? "…" : "")
+      ? stripHtmlToExcerpt(race.descriptionExcerpt, 165)
       : `${race.city}, ${race.state} race synced live from RunSignup.`;
 
     const seriesId = `rsu-series-${race.slug}`;

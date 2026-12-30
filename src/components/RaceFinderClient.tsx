@@ -21,7 +21,13 @@ import {
 } from "lucide-react";
 import type { DistanceCategory, RaceScoutingReport } from "@/lib/types";
 import { formatDistanceLabel } from "@/lib/types";
-import { distanceMilesBetween, findMetroHub, US_METRO_HUBS } from "@/lib/geo";
+import {
+  distanceMilesBetween,
+  findMetroHub,
+  US_METRO_HUBS,
+  US_STATE_CENTROIDS,
+  US_STATE_NAMES,
+} from "@/lib/geo";
 import { HalfStarDisplay } from "@/components/HalfStarRating";
 import { HeatRiskPill, PrScoreBadge } from "@/components/PrScoreBadge";
 import { RaceMap } from "@/components/RaceMap";
@@ -48,22 +54,33 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
   const [query, setQuery] = useState("");
   const [distance, setDistance] = useState<DistanceCategory | "all">("all");
   const [region, setRegion] = useState<string>("all");
+  const [selectedState, setSelectedState] = useState<string>("all");
+  const [stateRadiusMiles, setStateRadiusMiles] = useState<number>(0); // 0 = exact state only
   const [bqOnly, setBqOnly] = useState(false);
-  const [maxGain, setMaxGain] = useState<number>(3000);
+  const [maxGain, setMaxGain] = useState<number>(2500);
   const [nearHubKey, setNearHubKey] = useState<string>("");
   const [radiusMiles, setRadiusMiles] = useState<number>(0);
   const [sort, setSort] = useState<"pr_score" | "rating" | "date" | "flattest" | "crowds" | "nearest">("pr_score");
   const [activePreset, setActivePreset] = useState<PresetId>("all");
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
+  const [mapFocusTarget, setMapFocusTarget] = useState<{ slug: string; nonce: number } | null>(null);
+  const [mapViewportTarget, setMapViewportTarget] = useState<{
+    lat: number;
+    lng: number;
+    zoom: number;
+    nonce: number;
+  } | null>(null);
 
   function applyPreset(preset: PresetId) {
     setActivePreset(preset);
     setQuery("");
     setRegion("all");
+    setSelectedState("all");
+    setStateRadiusMiles(0);
     if (preset === "all") {
       setDistance("all");
       setBqOnly(false);
-      setMaxGain(3000);
+      setMaxGain(2500);
       setSort("pr_score");
     } else if (preset === "bq_flat") {
       setDistance("marathon");
@@ -83,17 +100,36 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
     } else if (preset === "crowd_monsters") {
       setDistance("all");
       setBqOnly(false);
-      setMaxGain(3000);
+      setMaxGain(2500);
       setSort("crowds");
     } else if (preset === "bucket_list") {
       setDistance("all");
       setBqOnly(false);
-      setMaxGain(3000);
+      setMaxGain(2500);
       setSort("pr_score");
     }
   }
 
   const nearHub = useMemo(() => findMetroHub(nearHubKey), [nearHubKey]);
+
+  const stateCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const r of initialRaces) {
+      const st = r.state.toUpperCase();
+      map.set(st, (map.get(st) ?? 0) + 1);
+    }
+    return map;
+  }, [initialRaces]);
+
+  const stateCentroid =
+    selectedState !== "all" ? US_STATE_CENTROIDS[selectedState.toUpperCase()] : undefined;
+
+  // Active distance reference point: explicit metro hub takes priority, else selected state centroid
+  const distanceRefPoint = nearHub
+    ? { lat: nearHub.lat, lng: nearHub.lng, label: nearHub.label }
+    : stateCentroid
+    ? { lat: stateCentroid.lat, lng: stateCentroid.lng, label: selectedState }
+    : null;
 
   const filteredRaces = useMemo(() => {
     let list = [...initialRaces];
@@ -117,11 +153,27 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
       list = list.filter((r) => r.region === region);
     }
 
+    if (selectedState !== "all") {
+      const targetSt = selectedState.toUpperCase();
+      if (stateRadiusMiles <= 0 || !stateCentroid) {
+        list = list.filter((r) => r.state.toUpperCase() === targetSt);
+      } else {
+        list = list.filter(
+          (r) =>
+            r.state.toUpperCase() === targetSt ||
+            distanceMilesBetween(stateCentroid.lat, stateCentroid.lng, r.latitude, r.longitude) <=
+              stateRadiusMiles
+        );
+      }
+    }
+
     if (bqOnly) {
       list = list.filter((r) => r.isBqQualifier);
     }
 
-    list = list.filter((r) => r.course.totalGainFt <= maxGain);
+    if (maxGain < 2500) {
+      list = list.filter((r) => r.course.totalGainFt <= maxGain);
+    }
 
     if (nearHub && radiusMiles > 0) {
       list = list.filter(
@@ -141,10 +193,10 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
     }
 
     list.sort((a, b) => {
-      if (sort === "nearest" && nearHub) {
+      if (sort === "nearest" && distanceRefPoint) {
         return (
-          distanceMilesBetween(nearHub.lat, nearHub.lng, a.latitude, a.longitude) -
-          distanceMilesBetween(nearHub.lat, nearHub.lng, b.latitude, b.longitude)
+          distanceMilesBetween(distanceRefPoint.lat, distanceRefPoint.lng, a.latitude, a.longitude) -
+          distanceMilesBetween(distanceRefPoint.lat, distanceRefPoint.lng, b.latitude, b.longitude)
         );
       }
       if (sort === "rating") return b.overallRating - a.overallRating;
@@ -155,7 +207,23 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
     });
 
     return list;
-  }, [initialRaces, query, distance, region, bqOnly, maxGain, sort, activePreset, getRaceState, nearHub, radiusMiles]);
+  }, [
+    initialRaces,
+    query,
+    distance,
+    region,
+    selectedState,
+    stateRadiusMiles,
+    stateCentroid,
+    bqOnly,
+    maxGain,
+    sort,
+    activePreset,
+    getRaceState,
+    nearHub,
+    radiusMiles,
+    distanceRefPoint,
+  ]);
 
   const selectedRace = filteredRaces.find((r) => r.slug === selectedSlug) ?? null;
 
@@ -207,6 +275,10 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
+              autoComplete="off"
+              data-lpignore="true"
+              data-1p-ignore="true"
+              suppressHydrationWarning
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
@@ -219,6 +291,7 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
 
           <div className="md:col-span-2">
             <select
+              suppressHydrationWarning
               value={distance}
               onChange={(e) => {
                 setDistance(e.target.value as DistanceCategory | "all");
@@ -235,21 +308,40 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
 
           <div className="md:col-span-2">
             <select
-              value={region}
-              onChange={(e) => setRegion(e.target.value)}
+              suppressHydrationWarning
+              value={selectedState}
+              onChange={(e) => {
+                const st = e.target.value;
+                setSelectedState(st);
+                if (st === "all") {
+                  setStateRadiusMiles(0);
+                  setMapViewportTarget({ lat: 38.8, lng: -96.5, zoom: 3.4, nonce: Date.now() });
+                } else {
+                  setRegion("all");
+                  const c = US_STATE_CENTROIDS[st];
+                  if (c) {
+                    setMapViewportTarget({ lat: c.lat, lng: c.lng, zoom: 5.8, nonce: Date.now() });
+                  }
+                }
+              }}
               className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-medium bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/30"
-              aria-label="Filter by region"
+              aria-label="Filter by state"
             >
-              <option value="all">All US Regions</option>
-              <option value="Midwest">Midwest</option>
-              <option value="Northeast">Northeast</option>
-              <option value="South">South</option>
-              <option value="West">West</option>
+              <option value="all">All 50 States</option>
+              {Object.entries(US_STATE_NAMES).map(([code, fullName]) => {
+                const cnt = stateCounts.get(code) ?? 0;
+                return (
+                  <option key={code} value={code}>
+                    {fullName} ({cnt})
+                  </option>
+                );
+              })}
             </select>
           </div>
 
           <div className="md:col-span-2">
             <select
+              suppressHydrationWarning
               value={sort}
               onChange={(e) => setSort(e.target.value as typeof sort)}
               className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm font-medium bg-white focus:outline-none focus:ring-2 focus:ring-orange-500/30"
@@ -260,13 +352,16 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
               <option value="rating">Sort: Runner Rating</option>
               <option value="crowds">Sort: Crowd Support</option>
               <option value="date">Sort: Soonest Date</option>
-              {nearHub && <option value="nearest">Sort: Nearest to {nearHub.label}</option>}
+              {distanceRefPoint && (
+                <option value="nearest">Sort: Closest to {distanceRefPoint.label}</option>
+              )}
             </select>
           </div>
 
           <div className="md:col-span-2 flex items-center justify-between md:justify-end gap-2">
             <label className="inline-flex items-center gap-2 text-sm font-semibold text-slate-700 cursor-pointer select-none px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 w-full justify-center">
               <input
+                suppressHydrationWarning
                 type="checkbox"
                 checked={bqOnly}
                 onChange={(e) => setBqOnly(e.target.checked)}
@@ -285,6 +380,7 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
                 Max Climb:
               </span>
               <input
+                suppressHydrationWarning
                 type="range"
                 min={200}
                 max={2500}
@@ -298,19 +394,66 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
               </span>
             </div>
 
+            {selectedState !== "all" && (
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-orange-700">Distance to {selectedState}:</span>
+                <select
+                  suppressHydrationWarning
+                  value={stateRadiusMiles}
+                  onChange={(e) => {
+                    const miles = Number(e.target.value);
+                    setStateRadiusMiles(miles);
+                    if (miles > 0) setSort("nearest");
+                  }}
+                  className="px-2.5 py-1 rounded-lg border border-orange-300 bg-orange-50 text-xs font-bold text-orange-800"
+                  aria-label="Distance radius around selected state"
+                >
+                  <option value={0}>In {selectedState} only</option>
+                  <option value={150}>Within 150 mi of {selectedState}</option>
+                  <option value={250}>Within 250 mi of {selectedState}</option>
+                  <option value={400}>Within 400 mi of {selectedState}</option>
+                  <option value={600}>Within 600 mi of {selectedState}</option>
+                </select>
+              </div>
+            )}
+
             <div className="flex items-center gap-2">
-              <span className="font-semibold text-slate-700">Near:</span>
+              <span className="font-semibold text-slate-700">Region:</span>
               <select
+                suppressHydrationWarning
+                value={region}
+                onChange={(e) => {
+                  setRegion(e.target.value);
+                  if (e.target.value !== "all") {
+                    setSelectedState("all");
+                    setStateRadiusMiles(0);
+                  }
+                }}
+                className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-medium"
+                aria-label="Filter by region"
+              >
+                <option value="all">All Regions</option>
+                <option value="Midwest">Midwest</option>
+                <option value="Northeast">Northeast</option>
+                <option value="South">South</option>
+                <option value="West">West</option>
+              </select>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="font-semibold text-slate-700">Near Metro:</span>
+              <select
+                suppressHydrationWarning
                 value={nearHubKey}
                 onChange={(e) => {
                   setNearHubKey(e.target.value);
-                  if (e.target.value && radiusMiles === 0) setRadiusMiles(500);
+                  if (e.target.value && radiusMiles === 0) setRadiusMiles(250);
                   if (!e.target.value) setRadiusMiles(0);
                 }}
                 className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-medium"
                 aria-label="Filter near metro city"
               >
-                <option value="">Any US City</option>
+                <option value="">Any Metro</option>
                 {US_METRO_HUBS.map((h) => (
                   <option key={h.key} value={h.key}>
                     {h.label}
@@ -319,12 +462,14 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
               </select>
               {nearHub && (
                 <select
+                  suppressHydrationWarning
                   value={radiusMiles}
                   onChange={(e) => setRadiusMiles(Number(e.target.value))}
                   className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-orange-700"
                   aria-label="Radius in miles"
                 >
                   <option value={0}>Any distance</option>
+                  <option value={150}>Within 150 mi</option>
                   <option value={250}>Within 250 mi</option>
                   <option value={500}>Within 500 mi</option>
                   <option value={1000}>Within 1,000 mi</option>
@@ -362,7 +507,6 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
               return (
                 <article
                   key={race.id}
-                  onMouseEnter={() => setSelectedSlug(race.slug)}
                   className={`bg-white rounded-2xl border p-5 transition-all ${
                     isSelected
                       ? "border-orange-400 ring-2 ring-orange-500/15 shadow-md"
@@ -396,9 +540,16 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
                         <span className="inline-flex items-center gap-1">
                           <MapPin className="w-3.5 h-3.5 text-slate-400" />
                           {race.city}, {race.state}
-                          {nearHub && (
+                          {distanceRefPoint && (
                             <span className="text-orange-600 font-bold">
-                              · {distanceMilesBetween(nearHub.lat, nearHub.lng, race.latitude, race.longitude)} mi
+                              ·{" "}
+                              {distanceMilesBetween(
+                                distanceRefPoint.lat,
+                                distanceRefPoint.lng,
+                                race.latitude,
+                                race.longitude
+                              )}{" "}
+                              mi from {distanceRefPoint.label}
                             </span>
                           )}
                         </span>
@@ -434,10 +585,20 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
                         <Mountain className="w-3.5 h-3.5 text-orange-600" /> Climb / Net
                       </div>
                       <div className="font-bold text-slate-900 mt-0.5">
-                        +{race.course.totalGainFt} ft{" "}
-                        <span className="text-slate-500 font-medium">
-                          ({race.course.netChangeFt > 0 ? `+${race.course.netChangeFt}` : race.course.netChangeFt})
-                        </span>
+                        {race.course.hasCourseTrack ? (
+                          <>
+                            +{race.course.totalGainFt} ft{" "}
+                            <span className="text-slate-500 font-medium">
+                              (
+                              {race.course.netChangeFt > 0
+                                ? `+${race.course.netChangeFt}`
+                                : race.course.netChangeFt}
+                              )
+                            </span>
+                          </>
+                        ) : (
+                          <span className="text-slate-500 font-semibold">GPX needed</span>
+                        )}
                       </div>
                     </div>
 
@@ -464,8 +625,14 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
                         <Flame className="w-3.5 h-3.5 text-emerald-600" /> Watch Tax
                       </div>
                       <div className="font-bold text-slate-900 mt-0.5">
-                        {primaryEv.avgWatchDistanceMi} mi{" "}
-                        <span className="text-slate-500 font-medium">(+{watchDelta})</span>
+                        {race.course.hasCourseTrack ? (
+                          <>
+                            {primaryEv.avgWatchDistanceMi} mi{" "}
+                            <span className="text-slate-500 font-medium">(+{watchDelta})</span>
+                          </>
+                        ) : (
+                          <span className="text-slate-500 font-semibold">Awaiting GPS</span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -517,6 +684,17 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
                       )}
                     </div>
                     <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedSlug(race.slug);
+                          setMapFocusTarget({ slug: race.slug, nonce: Date.now() });
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        title="Show this race on the map"
+                      >
+                        <MapPin className="w-3 h-3 text-orange-600" /> Map
+                      </button>
                       <a
                         href={race.nextEdition.affiliateUrl}
                         target="_blank"
@@ -544,7 +722,8 @@ export function RaceFinderClient({ initialRaces, dataMode }: RaceFinderClientPro
           <RaceMap
             mode="discovery"
             races={filteredRaces}
-            selectedSlug={selectedSlug}
+            focusTarget={mapFocusTarget}
+            viewportTarget={mapViewportTarget}
             onSelectRace={(slug) => setSelectedSlug(slug)}
             heightClassName="h-[440px] lg:h-[580px]"
           />

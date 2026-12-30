@@ -234,6 +234,7 @@ function makeRace(
       id: `course-${base.slug}`,
       distanceCategory: primaryEvent.distanceCategory,
       source: "curated",
+      hasCourseTrack: true,
       geojson: geom.geojson,
       elevationProfile: geom.elevationProfile,
       totalGainFt: primaryEvent.elevationGainFt,

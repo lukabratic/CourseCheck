@@ -45,6 +45,7 @@ export interface RaceCourseData {
   id: string;
   distanceCategory: DistanceCategory;
   source: "curated" | "user_gpx" | "director";
+  hasCourseTrack: boolean;
   geojson: CourseGeoJson;
   elevationProfile: ElevationPoint[];
   totalGainFt: number;
@@ -141,6 +142,7 @@ export interface RaceScoutingReport {
   claimedByDirector?: string;
   externalSource: "curated" | "runsignup" | "community";
   websiteUrl: string;
+  officialCourseMapUrl?: string;
   heroTagline: string;
   courseSummary: string;
   parkingNotes: string;

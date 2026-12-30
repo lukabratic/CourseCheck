@@ -57,6 +57,8 @@ export function RaceDetailClient({ initialRace }: { initialRace: RaceScoutingRep
   const [editSubmittedMsg, setEditSubmittedMsg] = useState<string | null>(null);
   const [uploadingGpx, setUploadingGpx] = useState(false);
   const [gpxUploadMsg, setGpxUploadMsg] = useState<string | null>(null);
+  const [courseUrlInput, setCourseUrlInput] = useState("");
+  const [discoveringCourse, setDiscoveringCourse] = useState(false);
 
   // Race Director Claim state
   const [directorName, setDirectorName] = useState("");
@@ -169,6 +171,80 @@ export function RaceDetailClient({ initialRace }: { initialRace: RaceScoutingRep
       setReviewError("Network error submitting review.");
     } finally {
       setSubmittingReview(false);
+    }
+  }
+
+  async function handleAutoDiscoverCourse() {
+    setDiscoveringCourse(true);
+    setGpxUploadMsg(null);
+    try {
+      const res = await fetch(`/api/races/${race.slug}/gpx`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ autoDiscover: true }),
+      });
+      const data = (await res.json()) as {
+        race?: RaceScoutingReport;
+        discoveryStatus?: string;
+        officialCourseMapUrl?: string;
+        error?: string;
+      };
+      if (res.ok && data.race) {
+        setRace(data.race);
+        if (data.discoveryStatus?.startsWith("auto_imported")) {
+          setGpxUploadMsg(
+            "Auto-discovered and imported official course map & elevation profile into PostgreSQL!"
+          );
+        } else if (data.officialCourseMapUrl) {
+          setGpxUploadMsg(
+            "Found the race's official course map page (PDF/interactive embed) — saved link below!"
+          );
+        } else {
+          setGpxUploadMsg(
+            "No downloadable GPX/KML/Google My Maps link was published on the race page. You can paste a RideWithGPS/Google My Maps URL or upload a watch .GPX below!"
+          );
+        }
+      } else {
+        setGpxUploadMsg(data.error ?? "Auto-discovery failed.");
+      }
+    } catch {
+      setGpxUploadMsg("Network error scanning official race website.");
+    } finally {
+      setDiscoveringCourse(false);
+    }
+  }
+
+  async function handleImportCourseUrl(e: React.FormEvent) {
+    e.preventDefault();
+    if (!courseUrlInput.trim()) return;
+    setUploadingGpx(true);
+    setGpxUploadMsg(null);
+    try {
+      const res = await fetch(`/api/races/${race.slug}/gpx`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ courseUrl: courseUrlInput.trim() }),
+      });
+      const data = (await res.json()) as {
+        race?: RaceScoutingReport;
+        discoveryStatus?: string;
+        error?: string;
+      };
+      if (res.ok && data.race) {
+        setRace(data.race);
+        setCourseUrlInput("");
+        setGpxUploadMsg(
+          data.discoveryStatus?.startsWith("url_imported")
+            ? "Imported full route & elevation profile from URL into PostgreSQL!"
+            : "Saved link as Official Course Map (no raw GPX/KML track found at that URL)."
+        );
+      } else {
+        setGpxUploadMsg(data.error ?? "Unable to import from that URL.");
+      }
+    } catch {
+      setGpxUploadMsg("Network error importing course URL.");
+    } finally {
+      setUploadingGpx(false);
     }
   }
 
@@ -534,17 +610,84 @@ export function RaceDetailClient({ initialRace }: { initialRace: RaceScoutingRep
         </div>
       </section>
 
-      {/* Course Map + Synchronized Elevation Profile */}
+      {/* Course Map + Synchronized Elevation Profile (Honest fallback when GPX not uploaded yet) */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-7 space-y-4">
-          <ElevationChart
-            profile={race.course.elevationProfile}
-            totalGainFt={race.course.totalGainFt}
-            totalLossFt={race.course.totalLossFt}
-            netChangeFt={race.course.netChangeFt}
-            maxGradePct={race.course.maxGradePct}
-            onHoverPoint={setHoverPoint}
-          />
+          {race.course.hasCourseTrack ? (
+            <ElevationChart
+              profile={race.course.elevationProfile}
+              totalGainFt={race.course.totalGainFt}
+              totalLossFt={race.course.totalLossFt}
+              netChangeFt={race.course.netChangeFt}
+              maxGradePct={race.course.maxGradePct}
+              onHoverPoint={setHoverPoint}
+            />
+          ) : (
+            <div className="bg-white rounded-2xl border-2 border-dashed border-slate-300 p-6 sm:p-7 space-y-4">
+              <div className="space-y-1.5">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold uppercase tracking-wider">
+                  Course Route Map Needed
+                </div>
+                <h3 className="text-lg font-extrabold text-slate-950">
+                  No verified elevation profile or route track yet
+                </h3>
+                <p className="text-sm text-slate-600 leading-relaxed">
+                  Auto-scan the race's RunSignup / official website for a GPX, KML, Google My Maps,
+                  or RideWithGPS route—or paste a link / upload a watch file below.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => void handleAutoDiscoverCourse()}
+                  disabled={discoveringCourse}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  {discoveringCourse ? "Scanning Race Website..." : "Auto-Scan Official Website for Map"}
+                </button>
+
+                {race.officialCourseMapUrl && (
+                  <a
+                    href={race.officialCourseMapUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 text-white text-xs font-bold"
+                  >
+                    View Official Course Map <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
+
+                <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-bold cursor-pointer">
+                  <Upload className="w-3.5 h-3.5 text-orange-600" />
+                  <span>{uploadingGpx ? "Processing..." : "Upload .GPX / .KML"}</span>
+                  <input
+                    type="file"
+                    accept=".gpx,.kml,application/gpx+xml,application/vnd.google-earth.kml+xml,text/xml"
+                    onChange={handleInlineGpxUpload}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              <form onSubmit={handleImportCourseUrl} className="flex flex-col sm:flex-row gap-2 pt-1">
+                <input
+                  type="url"
+                  value={courseUrlInput}
+                  onChange={(e) => setCourseUrlInput(e.target.value)}
+                  placeholder="Paste Google My Maps, RideWithGPS, .GPX, or .KML URL..."
+                  className="flex-1 px-3.5 py-2 rounded-xl border border-slate-200 text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={uploadingGpx || !courseUrlInput.trim()}
+                  className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-orange-600 text-white text-xs font-bold disabled:opacity-40 cursor-pointer shrink-0"
+                >
+                  Import URL
+                </button>
+              </form>
+            </div>
+          )}
 
           {/* Watch Tax & Inline GPX Upload Callout */}
           <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
@@ -555,14 +698,14 @@ export function RaceDetailClient({ initialRace }: { initialRace: RaceScoutingRep
                 </div>
                 <div>
                   <div className="text-sm font-bold text-slate-900">
-                    {race.course.verified
+                    {race.course.hasCourseTrack
                       ? `Crowdsourced "Watch Tax": ${primaryEvent.avgWatchDistanceMi} mi avg GPS`
-                      : "Needs Verified Course GPX"}
+                      : "Start-Area Location Only (Upload GPX to Map Course)"}
                   </div>
                   <p className="text-xs text-slate-600">
-                    {race.course.verified
+                    {race.course.hasCourseTrack
                       ? `Runners' watches average +${watchTaxDelta} miles over the certified ${primaryEvent.distanceMiles} mi course due to tangents & urban GPS drift.`
-                      : "Synced from RunSignup — upload your watch .GPX to unlock the true map, elevation profile, and PR Score for everyone!"}
+                      : "Timestamps and heart-rate metadata are automatically stripped before saving your route."}
                   </p>
                 </div>
               </div>
@@ -586,12 +729,29 @@ export function RaceDetailClient({ initialRace }: { initialRace: RaceScoutingRep
         </div>
 
         <div className="lg:col-span-5 space-y-4">
-          <RaceMap
-            mode="course"
-            courseGeoJson={race.course.geojson}
-            hoverPoint={hoverPoint}
-            heightClassName="h-[340px]"
-          />
+          {race.course.hasCourseTrack ? (
+            <RaceMap
+              mode="course"
+              courseGeoJson={race.course.geojson}
+              hoverPoint={hoverPoint}
+              heightClassName="h-[340px]"
+            />
+          ) : (
+            <div className="space-y-2">
+              <RaceMap
+                mode="location"
+                locationCenter={{
+                  lat: race.latitude,
+                  lng: race.longitude,
+                  label: `${race.city}, ${race.state}`,
+                }}
+                heightClassName="h-[340px]"
+              />
+              <p className="text-[11px] text-slate-500 text-center">
+                Showing race city pin ({race.city}, {race.state}) until a verified GPX course is uploaded.
+              </p>
+            </div>
+          )}
 
           {/* Historical Weather Card */}
           <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">

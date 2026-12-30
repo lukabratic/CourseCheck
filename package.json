@@ -13,7 +13,9 @@
     "db:push": "drizzle-kit push",
     "db:seed": "tsx scripts/seed-db.ts",
     "db:repair-geo": "tsx scripts/repair-geo-weather.ts",
-    "sync:runsignup": "tsx scripts/sync-runsignup.ts"
+    "sync:runsignup": "tsx scripts/sync-runsignup.ts",
+    "sync:all-states": "tsx scripts/sync-runsignup.ts --all-states --per-state=6",
+    "sync:courses": "tsx scripts/discover-courses.ts"
   },
   "dependencies": {
     "drizzle-orm": "^0.41.0",

@@ -166,8 +166,78 @@ function smoothElevations(points: GpxTrackPoint[], windowRadius = 2): number[] {
   });
 }
 
-export function analyzeGpxXml(
-  gpxXml: string,
+/**
+ * Parses KML `<coordinates>lng,lat[,ele] ...</coordinates>` (including Google My Maps exports)
+ * choosing the longest LineString track in the document.
+ */
+export function parseKmlTrackPoints(kmlXml: string): GpxTrackPoint[] {
+  const coordBlocks = Array.from(kmlXml.matchAll(/<coordinates[^>]*>([\s\S]*?)<\/coordinates>/gi));
+  let bestTrack: GpxTrackPoint[] = [];
+
+  for (const match of coordBlocks) {
+    const rawTokens = match[1].trim().split(/\s+/);
+    const pts: GpxTrackPoint[] = [];
+    for (const token of rawTokens) {
+      const parts = token.split(",");
+      if (parts.length < 2) continue;
+      const lng = Number.parseFloat(parts[0]);
+      const lat = Number.parseFloat(parts[1]);
+      const ele = parts[2] ? Number.parseFloat(parts[2]) : 0;
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        pts.push({ lat, lng, eleMeters: Number.isFinite(ele) ? ele : 0 });
+      }
+    }
+    if (pts.length > bestTrack.length) {
+      bestTrack = pts;
+    }
+  }
+
+  return bestTrack;
+}
+
+/**
+ * Enriches a 2D track (e.g. from Google My Maps KML with ele=0) using Open-Meteo's
+ * free Elevation API in a single batched request (up to 90 sampled points).
+ */
+export async function enrichTrackElevationsIfMissing(
+  points: GpxTrackPoint[]
+): Promise<GpxTrackPoint[]> {
+  if (points.length < 2) return points;
+  const hasRealElevation = points.some((p) => Math.abs(p.eleMeters) > 0.5);
+  if (hasRealElevation) return points;
+
+  const sampleCount = Math.min(85, points.length);
+  const step = (points.length - 1) / Math.max(1, sampleCount - 1);
+  const sampledIndices: number[] = [];
+  for (let i = 0; i < sampleCount; i++) {
+    sampledIndices.push(Math.min(points.length - 1, Math.round(i * step)));
+  }
+
+  const lats = sampledIndices.map((idx) => points[idx].lat.toFixed(5)).join(",");
+  const lngs = sampledIndices.map((idx) => points[idx].lng.toFixed(5)).join(",");
+
+  try {
+    const res = await fetch(
+      `https://api.open-meteo.com/v1/elevation?latitude=${lats}&longitude=${lngs}`
+    );
+    if (!res.ok) return points;
+    const data = (await res.json()) as { elevation?: number[] };
+    const eles = data.elevation;
+    if (!Array.isArray(eles) || eles.length !== sampledIndices.length) return points;
+
+    // Return the sampled points with real DEM elevations
+    return sampledIndices.map((idx, i) => ({
+      lat: points[idx].lat,
+      lng: points[idx].lng,
+      eleMeters: Number.isFinite(eles[i]) ? eles[i] : 0,
+    }));
+  } catch {
+    return points;
+  }
+}
+
+export function analyzeTrackPoints(
+  rawPoints: GpxTrackPoint[],
   options?: {
     distanceCategory?: DistanceCategory;
     avgStartTempF?: number;
@@ -175,9 +245,8 @@ export function analyzeGpxXml(
     isUsatfCertified?: boolean;
   }
 ): GpxAnalysisResult {
-  const rawPoints = parseGpxTrackPoints(gpxXml);
   if (rawPoints.length < 2) {
-    throw new Error("GPX file must contain at least 2 valid <trkpt> points.");
+    throw new Error("Course track must contain at least 2 valid coordinate points.");
   }
 
   const smoothedEleMeters = smoothElevations(rawPoints, rawPoints.length > 20 ? 2 : 1);
@@ -201,7 +270,6 @@ export function analyzeGpxXml(
     cumulativeMilesArr.push(cumulativeMeters * METERS_TO_MILES);
 
     const dEle = smoothedEleMeters[i] - smoothedEleMeters[i - 1];
-    // Hysteresis threshold (0.4m) avoids counting flat GPS noise as climb
     if (dEle > 0.4) {
       totalGainMeters += dEle;
     } else if (dEle < -0.4) {
@@ -230,7 +298,6 @@ export function analyzeGpxXml(
   );
   const gainPerMileFt = Number((totalGainFt / Math.max(measuredMiles, 0.5)).toFixed(1));
 
-  // Downsample elevation profile to <= 60 points for crisp SVG rendering
   const targetSamples = Math.min(60, rawPoints.length);
   const step = (rawPoints.length - 1) / Math.max(1, targetSamples - 1);
   const elevationProfile: ElevationPoint[] = [];
@@ -245,7 +312,6 @@ export function analyzeGpxXml(
     });
   }
 
-  // Downsample GeoJSON route to <= 250 coordinates
   const geoSamples = Math.min(250, rawPoints.length);
   const geoStep = (rawPoints.length - 1) / Math.max(1, geoSamples - 1);
   const coordinates: [number, number][] = [];
@@ -291,6 +357,22 @@ export function analyzeGpxXml(
     },
     elevationProfile,
   };
+}
+
+export function analyzeGpxXml(
+  gpxXml: string,
+  options?: {
+    distanceCategory?: DistanceCategory;
+    avgStartTempF?: number;
+    avgHumidityPct?: number;
+    isUsatfCertified?: boolean;
+  }
+): GpxAnalysisResult {
+  const rawPoints = parseGpxTrackPoints(gpxXml);
+  if (rawPoints.length < 2) {
+    throw new Error("GPX file must contain at least 2 valid <trkpt> points.");
+  }
+  return analyzeTrackPoints(rawPoints, options);
 }
 
 /**

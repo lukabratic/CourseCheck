@@ -501,6 +501,25 @@ export function AdminClient() {
               />
             </label>
 
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { label: "Southeast", val: "NC,SC,GA,FL,VA,TN" },
+                { label: "Northeast", val: "NY,PA,MA,NJ,CT,ME,VT,NH" },
+                { label: "Midwest", val: "IL,MI,OH,IN,WI,MN,MO,IA" },
+                { label: "Mountain/West", val: "CA,WA,OR,CO,UT,AZ,NV,MT" },
+                { label: "South Central", val: "TX,LA,OK,AR,AL,MS,KY" },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => setSyncStates(preset.val)}
+                  className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-orange-50 hover:text-orange-700 text-[11px] font-bold text-slate-600 cursor-pointer"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+
             <label className="block text-xs font-bold text-slate-700 space-y-1">
               <span>Max Races (1–30, split evenly across states)</span>
               <input

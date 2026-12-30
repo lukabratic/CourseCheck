@@ -5,7 +5,13 @@ import {
   computePrScore,
   generateSampleHalfMarathonGpx,
   haversineMeters,
+  parseKmlTrackPoints,
 } from "./gpx";
+import {
+  extractCourseLinksFromHtml,
+  extractRideWithGpsRouteId,
+  toGoogleMyMapsKmlUrl,
+} from "./course-discovery";
 import {
   buildCanonicalSeriesKey,
   buildRunSignupAffiliateUrl,
@@ -137,10 +143,46 @@ test("RunSignup noise filter drops charity portals and virtual runs while keepin
     true
   );
   assert.equal(isNoiseRunSignupRace("2026 Virtual Summer Half Marathon"), true);
+  assert.equal(isNoiseRunSignupRace("New Year 5K, 10K, & 13.1M at Concord, NC (02)"), true);
+  assert.equal(isNoiseRunSignupRace("Medal Madness 5K, 10K, & 13.1M, Beavercreek, OH (03)"), true);
+  assert.equal(
+    isNoiseRunSignupRace(
+      "Saturday Park Run",
+      "US Road Running races are built for runners and walkers who love loops."
+    ),
+    true
+  );
   assert.equal(isNoiseRunSignupRace("Chicagoland Spring Marathon & Half Marathon"), false);
 
   const excerpt = stripHtmlToExcerpt("<p>Fast &amp; flat <strong>lakefront</strong> course!</p>");
   assert.equal(excerpt, "Fast & flat lakefront course!");
+
+  const cleanSentence = stripHtmlToExcerpt(
+    "This scenic marathon follows the riverfront trail. Runners love the downhill final mile and great finish festival.",
+    65
+  );
+  assert.equal(cleanSentence, "This scenic marathon follows the riverfront trail.");
+});
+
+test("KML parser and course link discovery handle Google My Maps, RideWithGPS, and GPX links", () => {
+  const kml = `<kml><Placemark><LineString><coordinates>-80.84,35.22,220 -80.83,35.23,225 -80.82,35.24,230</coordinates></LineString></Placemark></kml>`;
+  const pts = parseKmlTrackPoints(kml);
+  assert.equal(pts.length, 3);
+  assert.equal(pts[0].lat, 35.22);
+  assert.equal(pts[0].lng, -80.84);
+
+  assert.equal(
+    toGoogleMyMapsKmlUrl("https://www.google.com/maps/d/viewer?mid=1AbC_123&usp=sharing"),
+    "https://www.google.com/maps/d/kml?mid=1AbC_123&forcekml=1"
+  );
+  assert.equal(extractRideWithGpsRouteId("https://ridewithgps.com/routes/41982011"), "41982011");
+
+  const found = extractCourseLinksFromHtml(
+    `<a href="/files/half.gpx">GPX</a><a href="https://ridewithgps.com/routes/998877">Map</a>`,
+    "https://examplemarathon.com"
+  );
+  assert.equal(found.importableUrls.length, 2);
+  assert.equal(found.importableUrls[0], "https://examplemarathon.com/files/half.gpx");
 });
 
 test("Weather heat risk classifier categorizes start conditions accurately", () => {

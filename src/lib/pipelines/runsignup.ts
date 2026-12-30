@@ -61,36 +61,68 @@ const NOISE_RACE_PATTERNS = [
   /\bfundraising\s+(team|portal|page)\b/i,
   /\btraining\s+(program|group|clinic|plan)\b/i,
   /\b(volunteer\s+registration|parking\s+pass|bus\s+pass|expo\s+only|membership)\b/i,
+  // Cookie-cutter weekly park-loop series mills that flood RunSignup state listings
+  /\bus\s+road\s+running\b/i,
+  /\bmedal\s+madness\b/i,
+  /\b(5k|10k).{0,18}13\.1m?\b.*\([0-9]{2}(\/[0-9]{2})?\)\s*$/i,
+  /\b5k,?\s*10k,?\s*&?\s*13\.1m?\s+(at|,)\b/i,
 ];
 
 /**
  * Filters out charity fundraising sub-portals, virtual challenges, training groups,
- * and auxiliary pass pages that pollute RunSignup directory results.
+ * auxiliary pass pages, and cookie-cutter weekly loop mills (e.g. US Road Running).
  */
 export function isNoiseRunSignupRace(name: string, description?: string): boolean {
   if (NOISE_RACE_PATTERNS.some((re) => re.test(name))) {
     return true;
   }
-  if (description && /\b(this is a virtual (race|run|event)|charity team registration)\b/i.test(description)) {
+  if (
+    description &&
+    /\b(this is a virtual (race|run|event)|charity team registration|us road running races are built for runners)\b/i.test(
+      description
+    )
+  ) {
     return true;
   }
   return false;
 }
 
-export function stripHtmlToExcerpt(html?: string, maxLen = 280): string {
+/**
+ * Strips HTML cleanly and trims at a complete sentence or word boundary (never mid-word!).
+ */
+export function stripHtmlToExcerpt(html?: string, maxLen = 460): string {
   if (!html) return "";
   const plain = html
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<\/(p|div|li|h[1-6])>/gi, ". ")
     .replace(/<[^>]+>/g, " ")
     .replace(/&nbsp;/gi, " ")
     .replace(/&amp;/gi, "&")
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
+    .replace(/([.!?])\s*\./g, "$1")
     .replace(/\s+/g, " ")
     .trim();
+
   if (plain.length <= maxLen) return plain;
-  return `${plain.slice(0, maxLen - 1).trimEnd()}…`;
+
+  const slice = plain.slice(0, maxLen);
+  // Prefer ending on a clean sentence boundary if one exists past 55% of maxLen
+  const sentenceEnd = Math.max(
+    slice.lastIndexOf(". "),
+    slice.lastIndexOf("! "),
+    slice.lastIndexOf("? ")
+  );
+  if (sentenceEnd >= Math.floor(maxLen * 0.55)) {
+    return slice.slice(0, sentenceEnd + 1).trim();
+  }
+
+  // Otherwise break cleanly at the last whole word boundary
+  const lastSpace = slice.lastIndexOf(" ");
+  const cleanCut = lastSpace > 40 ? slice.slice(0, lastSpace) : slice;
+  return `${cleanCut.replace(/[,;:\-]+$/, "").trimEnd()}…`;
 }
 
 export interface RunSignupSyncOptions {
@@ -236,7 +268,7 @@ export function normalizeRunSignupRace(
     country,
     raceDate,
     year,
-    descriptionExcerpt: stripHtmlToExcerpt(r.description, 260),
+    descriptionExcerpt: stripHtmlToExcerpt(r.description, 460),
     registrationUrl,
     affiliateUrl: buildRunSignupAffiliateUrl(registrationUrl, affiliateToken),
     priceMinUsd: fees.length ? Math.min(...fees) : null,
