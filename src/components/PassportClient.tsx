@@ -34,6 +34,8 @@ const HALF_STAR_BUCKETS = [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5];
 
 export function PassportClient({ races }: { races: RaceScoutingReport[] }) {
   const {
+    syncMode,
+    sessionUser,
     raceStates,
     fourFavorites,
     customLists,
@@ -178,8 +180,21 @@ export function PassportClient({ races }: { races: RaceScoutingReport[] }) {
       {/* Letterboxd-Inspired Runner Profile Header */}
       <section className="bg-slate-950 text-white rounded-3xl p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
         <div className="space-y-2">
-          <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-orange-400">
-            <Medal className="w-4 h-4" /> Runner Profile · Race Diary & PR Hub
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-orange-400">
+              <Medal className="w-4 h-4" /> Runner Profile · Race Diary & PR Hub
+            </span>
+            <span
+              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                syncMode === "postgres"
+                  ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                  : "bg-white/10 text-slate-300 border-white/15"
+              }`}
+            >
+              {syncMode === "postgres" && sessionUser
+                ? `Synced to Postgres (@${sessionUser.handle})`
+                : "Local Guest Mode · Sign in to sync to Postgres"}
+            </span>
           </div>
           <h1 className="text-3xl font-black tracking-tight">Your CourseCheck Passport</h1>
           <div className="flex flex-wrap items-center gap-4 pt-1 text-xs sm:text-sm text-slate-300">

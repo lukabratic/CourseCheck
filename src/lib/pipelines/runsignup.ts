@@ -247,42 +247,96 @@ export function normalizeRunSignupRace(
 
 /**
  * Fetches active upcoming races from RunSignup's Public REST API.
+ * Supports Legacy API keys (`api_key`/`api_secret`), API v2 keys (`rsu_api_key` + `X-RSU-API-SECRET`),
+ * and API Caller Registration credentials (`rsu_api_reg` + `X-RSU-API-REG-SECRET`).
  * Docs: https://www.runsignup.com/API
  */
 export async function fetchRunSignupRaces(
   options: RunSignupSyncOptions = {}
 ): Promise<NormalizedRunSignupRace[]> {
-  const url = new URL("https://api.runsignup.com/rest/races");
-  url.searchParams.set("format", "json");
-  url.searchParams.set("events", "T");
-  url.searchParams.set("only_partner_races", "F");
-  url.searchParams.set("page", String(options.page ?? 1));
-  url.searchParams.set("results_per_page", String(Math.min(1000, options.resultsPerPage ?? 100)));
+  const buildBaseUrl = () => {
+    const url = new URL("https://api.runsignup.com/rest/races");
+    url.searchParams.set("format", "json");
+    url.searchParams.set("events", "T");
+    url.searchParams.set("only_partner_races", "F");
+    url.searchParams.set("page", String(options.page ?? 1));
+    url.searchParams.set("results_per_page", String(Math.min(1000, options.resultsPerPage ?? 100)));
+    url.searchParams.set("sort", "date ASC");
 
-  if (options.apiKey && options.apiSecret) {
-    url.searchParams.set("api_key", options.apiKey);
-    url.searchParams.set("api_secret", options.apiSecret);
-  }
-  if (options.affiliateToken) {
-    url.searchParams.set("aflt_token", options.affiliateToken);
-  }
-  if (options.state) {
-    url.searchParams.set("state", options.state);
-  }
-  if (options.startDate) {
-    url.searchParams.set("start_date", options.startDate);
-  }
-  if (options.endDate) {
-    url.searchParams.set("end_date", options.endDate);
+    if (options.onlyHalfAndFull) {
+      url.searchParams.set("min_distance", "13");
+      url.searchParams.set("distance_units", "M");
+    }
+
+    if (options.affiliateToken) {
+      url.searchParams.set("aflt_token", options.affiliateToken);
+    }
+    if (options.state) {
+      url.searchParams.set("state", options.state);
+    }
+    if (options.startDate) {
+      url.searchParams.set("start_date", options.startDate);
+    }
+    if (options.endDate) {
+      url.searchParams.set("end_date", options.endDate);
+    }
+    return url;
+  };
+
+  const apiKey = options.apiKey?.trim();
+  const apiSecret = options.apiSecret?.trim();
+
+  const attempts: Array<{ label: string; url: URL; headers: Record<string, string> }> = [];
+  if (apiKey && apiSecret) {
+    // 1. Legacy API Key / Secret (query params)
+    const legacyUrl = buildBaseUrl();
+    legacyUrl.searchParams.set("api_key", apiKey);
+    legacyUrl.searchParams.set("api_secret", apiSecret);
+    attempts.push({ label: "legacy", url: legacyUrl, headers: { Accept: "application/json" } });
+
+    // 2. RunSignup API Caller Registration (rsu_api_reg + X-RSU-API-REG-SECRET header)
+    const callerRegUrl = buildBaseUrl();
+    callerRegUrl.searchParams.set("rsu_api_reg", apiKey);
+    attempts.push({
+      label: "caller_reg",
+      url: callerRegUrl,
+      headers: { Accept: "application/json", "X-RSU-API-REG-SECRET": apiSecret },
+    });
+
+    // 3. RunSignup API v2 Key (rsu_api_key + X-RSU-API-SECRET header)
+    const v2Url = buildBaseUrl();
+    v2Url.searchParams.set("rsu_api_key", apiKey);
+    attempts.push({
+      label: "v2_key",
+      url: v2Url,
+      headers: { Accept: "application/json", "X-RSU-API-SECRET": apiSecret },
+    });
+  } else {
+    attempts.push({ label: "public", url: buildBaseUrl(), headers: { Accept: "application/json" } });
   }
 
-  const response = await fetch(url.toString(), {
-    headers: { Accept: "application/json" },
-    next: { revalidate: 3600 },
-  });
+  let response: Response | null = null;
+  let lastErrorText = "";
 
-  if (!response.ok) {
-    throw new Error(`RunSignup API error (${response.status}): ${await response.text()}`);
+  for (const attempt of attempts) {
+    const res = await fetch(attempt.url.toString(), {
+      headers: attempt.headers,
+      next: { revalidate: 3600 },
+    });
+    if (res.ok) {
+      response = res;
+      break;
+    }
+    lastErrorText = await res.text();
+    if (res.status !== 401 && res.status !== 403) {
+      throw new Error(`RunSignup API error (${res.status}): ${lastErrorText}`);
+    }
+  }
+
+  if (!response) {
+    throw new Error(
+      `RunSignup API authentication failed across legacy, caller_reg, and v2_key modes (401): ${lastErrorText}`
+    );
   }
 
   const payload = (await response.json()) as { races?: RunSignupRaceRaw[] };

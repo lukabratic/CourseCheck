@@ -1,4 +1,5 @@
 import { loadLocalEnv } from "./load-env";
+import { geocodeUsCity } from "../src/lib/geo";
 import { fetchRunSignupRaces, type NormalizedRunSignupRace } from "../src/lib/pipelines/runsignup";
 import { fetchHistoricalRaceWeather } from "../src/lib/pipelines/weather";
 import { computePrScore } from "../src/lib/pipelines/gpx";
@@ -11,56 +12,6 @@ import {
 } from "../src/db/schema";
 
 loadLocalEnv();
-
-const geocodeCache = new Map<string, { lat: number; lng: number }>();
-
-/**
- * Free, no-API-key geocoding via Open-Meteo Geocoding API so synced RunSignup races
- * land at their accurate real city coordinates on the MapLibre map.
- */
-async function geocodeUsCity(city: string, state: string): Promise<{ lat: number; lng: number }> {
-  const key = `${city.toLowerCase().trim()},${state.toUpperCase().trim()}`;
-  const cached = geocodeCache.get(key);
-  if (cached) return cached;
-
-  try {
-    const url = new URL("https://geocoding-api.open-meteo.com/v1/search");
-    url.searchParams.set("name", city);
-    url.searchParams.set("count", "8");
-    url.searchParams.set("language", "en");
-    url.searchParams.set("format", "json");
-    url.searchParams.set("countryCode", "US");
-
-    const res = await fetch(url.toString());
-    if (res.ok) {
-      const data = (await res.json()) as {
-        results?: Array<{
-          latitude: number;
-          longitude: number;
-          admin1?: string;
-          admin1_code?: string;
-        }>;
-      };
-
-      const match =
-        data.results?.find(
-          (r) =>
-            r.admin1_code?.toUpperCase() === state.toUpperCase() ||
-            r.admin1?.toLowerCase().startsWith(state.toLowerCase())
-        ) ?? data.results?.[0];
-
-      if (match) {
-        const coords = { lat: match.latitude, lng: match.longitude };
-        geocodeCache.set(key, coords);
-        return coords;
-      }
-    }
-  } catch {
-    // fallback below
-  }
-
-  return { lat: 39.8283, lng: -98.5795 };
-}
 
 /**
  * CLI ingestion worker for RunSignup's Public Races API + Open-Meteo Geocoding & Weather.
@@ -100,8 +51,9 @@ async function main() {
     }, states=${statesList.join(",")}, pages=${pagesArg}, limit=${limitArg}, withWeather=${withWeather})...`
   );
 
-  const allNormalized: NormalizedRunSignupRace[] = [];
+  const byState: NormalizedRunSignupRace[][] = [];
   for (const st of statesList) {
+    const stateBucket: NormalizedRunSignupRace[] = [];
     for (let page = 1; page <= pagesArg; page++) {
       const batch = await fetchRunSignupRaces({
         apiKey,
@@ -113,12 +65,32 @@ async function main() {
         resultsPerPage: 100,
         onlyHalfAndFull: true,
       });
-      allNormalized.push(...batch);
+      stateBucket.push(...batch);
       console.log(`  [${st ?? "ALL"}] Page ${page}: found ${batch.length} Half/Full listings`);
     }
+    byState.push(stateBucket);
   }
 
-  const trimmed = allNormalized.slice(0, limitArg);
+  // Round-robin interleave across states so --limit distributes evenly across every requested state!
+  const trimmed: NormalizedRunSignupRace[] = [];
+  const seenSlugs = new Set<string>();
+  let depth = 0;
+  while (trimmed.length < limitArg) {
+    let addedAtDepth = false;
+    for (const bucket of byState) {
+      const item = bucket[depth];
+      if (!item) continue;
+      addedAtDepth = true;
+      if (!seenSlugs.has(item.slug)) {
+        seenSlugs.add(item.slug);
+        trimmed.push(item);
+        if (trimmed.length >= limitArg) break;
+      }
+    }
+    if (!addedAtDepth) break;
+    depth++;
+  }
+
   const db = getDb();
 
   if (!db) {
@@ -283,6 +255,13 @@ async function main() {
     }
 
     upserted++;
+    if (upserted % 10 === 0 || upserted === trimmed.length) {
+      console.log(
+        `  [${upserted}/${trimmed.length}] Upserted ${race.name} (${race.city}, ${race.state})${
+          weather ? ` · ${weather.avgStartTempF}°F start` : ""
+        }`
+      );
+    }
   }
 
   console.log(`[CourseCheck] Upserted ${upserted} real RunSignup races into PostgreSQL.`);

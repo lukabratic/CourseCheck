@@ -1,9 +1,9 @@
 "use client";
 
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { INITIAL_DEMO_PASSPORT_LOGS } from "@/data/seed-races";
 import { SEED_LISTS } from "@/data/seed-lists";
-import type { RaceList, RunnerRaceLogEntry, UserRaceState } from "@/lib/types";
+import type { RaceList, RunnerRaceLogEntry, RunnerSessionUser, UserRaceState } from "@/lib/types";
 
 const STORAGE_KEY = "coursecheck_runner_store_v2";
 
@@ -61,42 +61,15 @@ const DEFAULT_STATE: PersistedStore = {
     "grandmas-marathon-duluth",
     "chicago-marathon",
   ],
-  customLists: [
-    {
-      id: "list-my-2027-targets",
-      slug: "my-2027-pr-shortlist",
-      title: "My 2027 Fall PR Shortlist",
-      description:
-        "Narrowing down my A-race for next autumn—prioritizing flat courses, cool starts, and easy flights.",
-      curatorName: "You",
-      curatorHandle: "@runner",
-      isRanked: true,
-      tags: ["Personal", "2027", "PR Chasing"],
-      likesCount: 1,
-      createdAt: "2026-12-20T12:00:00Z",
-      isCustom: true,
-      items: [
-        {
-          raceSlug: "chicago-marathon",
-          curatorNote: "Entered the lottery—dream PR course.",
-        },
-        {
-          raceSlug: "wineglass-marathon-corning",
-          curatorNote: "Backup if lottery misses; great net drop.",
-        },
-        {
-          raceSlug: "philadelphia-marathon-weekend",
-          curatorNote: "Easy train ride + crisp November temps.",
-        },
-      ],
-    },
-  ],
+  customLists: [],
   likedListIds: ["list-bq-factories"],
   likedReviewIds: [],
   diaryLogs: INITIAL_DEMO_PASSPORT_LOGS,
 };
 
 interface RunnerStoreContextValue {
+  syncMode: "postgres" | "local";
+  sessionUser: RunnerSessionUser | null;
   raceStates: Record<string, UserRaceState>;
   fourFavorites: string[];
   allLists: RaceList[];
@@ -104,6 +77,7 @@ interface RunnerStoreContextValue {
   likedListIds: string[];
   likedReviewIds: string[];
   diaryLogs: RunnerRaceLogEntry[];
+  refreshFromServer: () => Promise<void>;
   getRaceState: (slug: string) => UserRaceState;
   toggleRan: (slug: string) => void;
   toggleLiked: (slug: string) => void;
@@ -136,8 +110,58 @@ const RunnerStoreContext = createContext<RunnerStoreContextValue | null>(null);
 
 export function RunnerStoreProvider({ children }: { children: React.ReactNode }) {
   const [store, setStore] = useState<PersistedStore>(DEFAULT_STATE);
+  const [serverLists, setServerLists] = useState<RaceList[]>(SEED_LISTS);
+  const [syncMode, setSyncMode] = useState<"postgres" | "local">("local");
+  const [sessionUser, setSessionUser] = useState<RunnerSessionUser | null>(null);
   const [hydrated, setHydrated] = useState(false);
 
+  const refreshFromServer = useCallback(async () => {
+    try {
+      const [meRes, listsRes] = await Promise.all([
+        fetch("/api/me/state"),
+        fetch("/api/lists"),
+      ]);
+
+      if (listsRes.ok) {
+        const listsData = (await listsRes.json()) as { lists?: RaceList[] };
+        if (listsData.lists && listsData.lists.length > 0) {
+          setServerLists(listsData.lists);
+        }
+      }
+
+      if (meRes.ok) {
+        const meData = (await meRes.json()) as {
+          authenticated?: boolean;
+          persisted?: boolean;
+          user?: RunnerSessionUser | null;
+          raceStates?: Record<string, UserRaceState>;
+          fourFavorites?: string[];
+          diaryLogs?: RunnerRaceLogEntry[];
+          customLists?: RaceList[];
+        };
+
+        setSessionUser(meData.user ?? null);
+
+        if (meData.persisted) {
+          setSyncMode("postgres");
+          setStore((prev) => ({
+            ...prev,
+            raceStates: meData.raceStates ?? {},
+            fourFavorites: meData.fourFavorites ?? [],
+            diaryLogs: meData.diaryLogs ?? [],
+            customLists: meData.customLists ?? [],
+          }));
+          return;
+        }
+      }
+
+      setSyncMode("local");
+    } catch {
+      setSyncMode("local");
+    }
+  }, []);
+
+  // Hydrate localStorage first for instant paint, then sync with Postgres if signed in
   useEffect(() => {
     try {
       const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -156,49 +180,70 @@ export function RunnerStoreProvider({ children }: { children: React.ReactNode })
       // ignore invalid storage
     }
     setHydrated(true);
-  }, []);
+    void refreshFromServer();
+  }, [refreshFromServer]);
 
+  // Keep localStorage synced as guest fallback
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || syncMode === "postgres") return;
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
     } catch {
       // ignore quota errors
     }
-  }, [store, hydrated]);
+  }, [store, hydrated, syncMode]);
 
   const value = useMemo<RunnerStoreContextValue>(() => {
     const getRaceState = (slug: string): UserRaceState =>
       store.raceStates[slug] ?? EMPTY_RACE_STATE;
 
+    const persistRaceState = (slug: string, nextState: UserRaceState) => {
+      void fetch("/api/me/state", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ raceSlug: slug, ...nextState }),
+      }).catch(() => {});
+    };
+
     const updateRaceState = (slug: string, updater: (prev: UserRaceState) => UserRaceState) => {
       setStore((prev) => {
         const current = prev.raceStates[slug] ?? EMPTY_RACE_STATE;
+        const nextState = updater(current);
+        persistRaceState(slug, nextState);
         return {
           ...prev,
           raceStates: {
             ...prev.raceStates,
-            [slug]: updater(current),
+            [slug]: nextState,
           },
         };
       });
     };
 
+    // Merge user's custom lists with server/curated lists without duplicates
+    const customIds = new Set(store.customLists.map((l) => l.id));
+    const mergedLists = [
+      ...store.customLists,
+      ...serverLists.filter((l) => !customIds.has(l.id)),
+    ];
+
     return {
+      syncMode,
+      sessionUser,
       raceStates: store.raceStates,
       fourFavorites: store.fourFavorites,
-      allLists: [...store.customLists, ...SEED_LISTS],
+      allLists: mergedLists,
       customLists: store.customLists,
       likedListIds: store.likedListIds,
       likedReviewIds: store.likedReviewIds,
       diaryLogs: store.diaryLogs,
+      refreshFromServer,
       getRaceState,
 
       toggleRan: (slug) =>
         updateRaceState(slug, (curr) => ({
           ...curr,
           hasRun: !curr.hasRun,
-          // Marking as run automatically clears from Bucket List (like Letterboxd Watchlist!)
           isBucketList: !curr.hasRun ? false : curr.isBucketList,
         })),
 
@@ -218,7 +263,6 @@ export function RunnerStoreProvider({ children }: { children: React.ReactNode })
         updateRaceState(slug, (curr) => ({
           ...curr,
           starRating: stars,
-          // Rating a race implies you ran it and removes it from Bucket List
           hasRun: stars !== null ? true : curr.hasRun,
           isBucketList: stars !== null ? false : curr.isBucketList,
         })),
@@ -226,24 +270,31 @@ export function RunnerStoreProvider({ children }: { children: React.ReactNode })
       toggleFavorite: (slug) => {
         setStore((prev) => {
           const exists = prev.fourFavorites.includes(slug);
-          if (exists) {
-            return {
-              ...prev,
-              fourFavorites: prev.fourFavorites.filter((s) => s !== slug),
-            };
-          }
-          // Keep max 4 favorites (drops oldest if full, or appends if < 4)
-          const next =
-            prev.fourFavorites.length >= 4
-              ? [...prev.fourFavorites.slice(0, 3), slug]
-              : [...prev.fourFavorites, slug];
-          return { ...prev, fourFavorites: next };
+          const nextFavs = exists
+            ? prev.fourFavorites.filter((s) => s !== slug)
+            : prev.fourFavorites.length >= 4
+            ? [...prev.fourFavorites.slice(0, 3), slug]
+            : [...prev.fourFavorites, slug];
+
+          void fetch("/api/me/state", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ favorites: nextFavs }),
+          }).catch(() => {});
+
+          return { ...prev, fourFavorites: nextFavs };
         });
       },
 
       toggleLikeList: (listId) => {
         setStore((prev) => {
           const exists = prev.likedListIds.includes(listId);
+          void fetch(`/api/lists/${listId}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "like", delta: exists ? -1 : 1 }),
+          }).catch(() => {});
+
           return {
             ...prev,
             likedListIds: exists
@@ -276,8 +327,8 @@ export function RunnerStoreProvider({ children }: { children: React.ReactNode })
           slug: `${slugBase || "custom-list"}-${Math.random().toString(36).slice(2, 6)}`,
           title: input.title.trim(),
           description: input.description.trim() || "Custom curated race list.",
-          curatorName: "You",
-          curatorHandle: "@runner",
+          curatorName: sessionUser?.name ?? "You",
+          curatorHandle: sessionUser ? `@${sessionUser.handle}` : "@runner",
           isRanked: input.isRanked,
           tags: input.tags.length ? input.tags : ["Personal"],
           likesCount: 1,
@@ -285,6 +336,21 @@ export function RunnerStoreProvider({ children }: { children: React.ReactNode })
           isCustom: true,
           items: input.raceSlugs.map((raceSlug) => ({ raceSlug })),
         };
+
+        void fetch("/api/lists", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: newList.id,
+            slug: newList.slug,
+            title: newList.title,
+            description: newList.description,
+            isRanked: newList.isRanked,
+            tags: newList.tags,
+            raceSlugs: input.raceSlugs,
+          }),
+        }).catch(() => {});
+
         setStore((prev) => ({
           ...prev,
           customLists: [newList, ...prev.customLists],
@@ -294,6 +360,12 @@ export function RunnerStoreProvider({ children }: { children: React.ReactNode })
       },
 
       toggleRaceInCustomList: (listId, raceSlug, curatorNote) => {
+        void fetch(`/api/lists/${listId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "toggle_item", raceSlug, curatorNote }),
+        }).catch(() => {});
+
         setStore((prev) => ({
           ...prev,
           customLists: prev.customLists.map((list) => {
@@ -310,6 +382,7 @@ export function RunnerStoreProvider({ children }: { children: React.ReactNode })
       },
 
       deleteCustomList: (listId) => {
+        void fetch(`/api/lists/${listId}`, { method: "DELETE" }).catch(() => {});
         setStore((prev) => ({
           ...prev,
           customLists: prev.customLists.filter((l) => l.id !== listId),
@@ -317,6 +390,12 @@ export function RunnerStoreProvider({ children }: { children: React.ReactNode })
       },
 
       addDiaryLog: (entry) => {
+        void fetch("/api/me/diary", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(entry),
+        }).catch(() => {});
+
         setStore((prev) => {
           const nextStates = { ...prev.raceStates };
           if (entry.seriesSlug) {
@@ -338,13 +417,17 @@ export function RunnerStoreProvider({ children }: { children: React.ReactNode })
       },
 
       deleteDiaryLog: (id) => {
+        void fetch(`/api/me/diary?id=${encodeURIComponent(id)}`, {
+          method: "DELETE",
+        }).catch(() => {});
+
         setStore((prev) => ({
           ...prev,
           diaryLogs: prev.diaryLogs.filter((l) => l.id !== id),
         }));
       },
     };
-  }, [store]);
+  }, [store, serverLists, syncMode, sessionUser, refreshFromServer]);
 
   return <RunnerStoreContext.Provider value={value}>{children}</RunnerStoreContext.Provider>;
 }

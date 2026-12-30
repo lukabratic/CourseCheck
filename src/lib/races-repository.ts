@@ -12,6 +12,7 @@ import {
   raceSeries,
   raceWeatherProfiles,
   reviews,
+  userRaceStates,
 } from "@/db/schema";
 import { distanceMilesBetween } from "@/lib/geo";
 import { computePrScore } from "@/lib/pipelines/gpx";
@@ -96,19 +97,22 @@ async function loadRacesFromPostgres(): Promise<RaceScoutingReport[] | null> {
     const seriesRows = await db.select().from(raceSeries);
     if (seriesRows.length === 0) return null;
 
-    const [editionRows, eventRows, courseRows, weatherRows, reviewRows] = await Promise.all([
-      db.select().from(raceEditions).orderBy(desc(raceEditions.year)),
-      db.select().from(raceEvents),
-      db.select().from(raceCourses),
-      db.select().from(raceWeatherProfiles),
-      db.select().from(reviews).orderBy(desc(reviews.createdAt)),
-    ]);
+    const [editionRows, eventRows, courseRows, weatherRows, reviewRows, stateRows] =
+      await Promise.all([
+        db.select().from(raceEditions).orderBy(desc(raceEditions.year)),
+        db.select().from(raceEvents),
+        db.select().from(raceCourses).orderBy(desc(raceCourses.createdAt)),
+        db.select().from(raceWeatherProfiles),
+        db.select().from(reviews).orderBy(desc(reviews.createdAt)),
+        db.select().from(userRaceStates),
+      ]);
 
     return seriesRows.map((s) => {
       const edition = editionRows.find((e) => e.seriesId === s.id);
       const events = eventRows.filter((e) => e.seriesId === s.id);
       const course = courseRows.find((c) => c.seriesId === s.id);
       const weather = weatherRows.find((w) => w.seriesId === s.id);
+      const seriesStates = stateRows.filter((st) => st.seriesId === s.id);
       const revs: RaceReview[] = reviewRows
         .filter((r) => r.seriesId === s.id)
         .map((r) => ({
@@ -140,10 +144,35 @@ async function loadRacesFromPostgres(): Promise<RaceScoutingReport[] | null> {
 
       const fallbackSeed = SEED_RACES.find((seed) => seed.slug === s.slug);
       const dimAvg = computeDimensionAverages(revs);
-      const hist =
+
+      // Merge live PostgreSQL user_race_states ratings & counts into the histogram
+      const baseHist =
         revs.length >= 10
           ? buildHistogramFromReviews(revs)
           : fallbackSeed?.ratingHistogram ?? buildHistogramFromReviews(revs);
+
+      const histCounts = new Map<number, number>(baseHist.map((b) => [b.stars, b.count]));
+      let extraRan = 0;
+      let extraLikes = 0;
+      for (const st of seriesStates) {
+        if (st.hasRun) extraRan++;
+        if (st.isLiked) extraLikes++;
+        if (typeof st.starRating === "number") {
+          const rounded = Math.max(0.5, Math.min(5, Math.round(st.starRating * 2) / 2));
+          histCounts.set(rounded, (histCounts.get(rounded) ?? 0) + 1);
+        }
+      }
+      const hist = HALF_STAR_STEPS.map((stars) => ({
+        stars,
+        count: histCounts.get(stars) ?? 0,
+      }));
+      const histTotal = hist.reduce((acc, b) => acc + b.count, 0);
+      const histAvg =
+        histTotal > 0
+          ? Number(
+              (hist.reduce((acc, b) => acc + b.stars * b.count, 0) / histTotal).toFixed(1)
+            )
+          : 0;
 
       return {
         id: s.id,
@@ -169,10 +198,10 @@ async function loadRacesFromPostgres(): Promise<RaceScoutingReport[] | null> {
         aidStationNotes: s.aidStationNotes,
         medalSwagNotes: s.medalSwagNotes,
         prScore: s.prScore,
-        overallRating: s.overallRating || fallbackSeed?.overallRating || 0,
+        overallRating: histAvg || s.overallRating || fallbackSeed?.overallRating || 0,
         reviewCount: revs.length,
-        totalLogsCount: fallbackSeed?.totalLogsCount ?? revs.length,
-        totalLikesCount: fallbackSeed?.totalLikesCount ?? 0,
+        totalLogsCount: (fallbackSeed?.totalLogsCount ?? revs.length) + extraRan,
+        totalLikesCount: (fallbackSeed?.totalLikesCount ?? 0) + extraLikes,
         ratingHistogram: hist,
         nextEdition: {
           year: edition?.year ?? 2027,
@@ -649,6 +678,114 @@ export async function submitCommunityRace(
       wouldRunAgainPct: 100,
     },
   };
+
+  const db = getDb();
+  if (db) {
+    try {
+      await db
+        .insert(raceSeries)
+        .values({
+          id: report.id,
+          slug: report.slug,
+          name: report.name,
+          city: report.city,
+          state: report.state,
+          country: "US",
+          latitude: report.latitude,
+          longitude: report.longitude,
+          surfaceType: report.surfaceType,
+          courseShape: report.courseShape,
+          isBqQualifier: report.isBqQualifier,
+          isUsatfCertified: report.isUsatfCertified,
+          isCuratedTop100: false,
+          externalSource: "community",
+          websiteUrl: report.websiteUrl,
+          heroTagline: report.heroTagline,
+          courseSummary: report.courseSummary,
+          parkingNotes: report.parkingNotes,
+          shuttleNotes: report.shuttleNotes,
+          portaPottyNotes: report.portaPottyNotes,
+          aidStationNotes: report.aidStationNotes,
+          medalSwagNotes: report.medalSwagNotes,
+          prScore: report.prScore,
+          overallRating: 0,
+          reviewCount: 0,
+        })
+        .onConflictDoNothing();
+
+      const editionId = `ed-${report.slug}-${report.nextEdition.year}`;
+      await db
+        .insert(raceEditions)
+        .values({
+          id: editionId,
+          seriesId: report.id,
+          year: report.nextEdition.year,
+          raceDate: report.nextEdition.raceDate,
+          registrationUrl: report.nextEdition.registrationUrl,
+          affiliateUrl: report.nextEdition.affiliateUrl,
+          priceMinUsd: report.nextEdition.priceMinUsd,
+          priceMaxUsd: report.nextEdition.priceMaxUsd,
+          estimatedFinishers: report.nextEdition.estimatedFinishers,
+          status: "open",
+        })
+        .onConflictDoNothing();
+
+      const primaryEv = report.events[0];
+      await db
+        .insert(raceEvents)
+        .values({
+          id: primaryEv.id,
+          editionId,
+          seriesId: report.id,
+          name: primaryEv.name,
+          distanceCategory: primaryEv.distanceCategory,
+          distanceMiles: primaryEv.distanceMiles,
+          startTimeLocal: primaryEv.startTimeLocal,
+          cutoffMinutes: primaryEv.cutoffMinutes,
+          elevationGainFt: primaryEv.elevationGainFt,
+          elevationLossFt: primaryEv.elevationLossFt,
+          netElevationFt: primaryEv.netElevationFt,
+          maxGradePct: primaryEv.maxGradePct,
+          avgWatchDistanceMi: primaryEv.avgWatchDistanceMi,
+          prScore: primaryEv.prScore,
+        })
+        .onConflictDoNothing();
+
+      await db
+        .insert(raceWeatherProfiles)
+        .values({
+          seriesId: report.id,
+          sampleYears: report.weather.sampleYears,
+          avgStartTempF: report.weather.avgStartTempF,
+          avgFinishTempF: report.weather.avgFinishTempF,
+          avgHumidityPct: report.weather.avgHumidityPct,
+          precipChancePct: report.weather.precipChancePct,
+          avgWindMph: report.weather.avgWindMph,
+          heatRisk: report.weather.heatRisk,
+        })
+        .onConflictDoNothing();
+
+      await db
+        .insert(raceCourses)
+        .values({
+          id: report.course.id,
+          seriesId: report.id,
+          distanceCategory: report.course.distanceCategory,
+          source: report.course.source,
+          geojson: report.course.geojson,
+          elevationProfile: report.course.elevationProfile,
+          totalGainFt: report.course.totalGainFt,
+          totalLossFt: report.course.totalLossFt,
+          netChangeFt: report.course.netChangeFt,
+          maxGradePct: report.course.maxGradePct,
+          measuredMiles: report.course.measuredMiles,
+          verified: report.course.verified,
+        })
+        .onConflictDoNothing();
+    } catch {
+      // fall through to runtime list
+    }
+  }
 
   runtimeCommunityRaces.unshift(report);
   return report;

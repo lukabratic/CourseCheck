@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import type { RunnerSessionUser } from "@/lib/types";
+import { useRunnerStore } from "@/components/RunnerStoreProvider";
 
 const NAV_ITEMS = [
   { href: "/", label: "Find Races", icon: Compass },
@@ -27,6 +28,7 @@ const NAV_ITEMS = [
 
 export function Navbar() {
   const pathname = usePathname();
+  const { refreshFromServer } = useRunnerStore();
   const [user, setUser] = useState<RunnerSessionUser | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
 
@@ -70,6 +72,7 @@ export function Navbar() {
       }
       setUser(data.user);
       setShowAuthModal(false);
+      await refreshFromServer();
     } catch {
       setAuthError("Network error signing in.");
     } finally {
@@ -80,6 +83,7 @@ export function Navbar() {
   async function handleLogout() {
     await fetch("/api/auth/logout", { method: "POST" });
     setUser(null);
+    await refreshFromServer();
   }
 
   return (
