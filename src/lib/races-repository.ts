@@ -188,6 +188,8 @@ async function loadRacesFromPostgres(): Promise<RaceScoutingReport[] | null> {
         isBqQualifier: s.isBqQualifier,
         isUsatfCertified: s.isUsatfCertified,
         isCuratedTop100: s.isCuratedTop100,
+        directorVerified: s.directorVerified,
+        claimedByDirector: s.claimedByDirector ?? undefined,
         externalSource: (s.externalSource as RaceScoutingReport["externalSource"]) ?? "curated",
         websiteUrl: s.websiteUrl ?? "",
         heroTagline: s.heroTagline,

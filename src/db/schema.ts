@@ -105,6 +105,8 @@ export const raceSeries = pgTable(
     isBqQualifier: boolean("is_bq_qualifier").notNull().default(false),
     isUsatfCertified: boolean("is_usatf_certified").notNull().default(false),
     isCuratedTop100: boolean("is_curated_top_100").notNull().default(false),
+    directorVerified: boolean("director_verified").notNull().default(false),
+    claimedByDirector: text("claimed_by_director"),
     externalSource: text("external_source").notNull().default("curated"), // runsignup | curated | community
     externalSeriesKey: text("external_series_key"),
     websiteUrl: text("website_url"),
@@ -301,6 +303,28 @@ export const raceEditSuggestions = pgTable("race_edit_suggestions", {
   status: editStatusEnum("status").notNull().default("pending"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+/**
+ * Race Director self-serve claim requests verified by CourseCheck admins.
+ */
+export const raceDirectorClaims = pgTable(
+  "race_director_claims",
+  {
+    id: text("id").primaryKey(),
+    seriesId: text("series_id")
+      .notNull()
+      .references(() => raceSeries.id, { onDelete: "cascade" }),
+    directorName: text("director_name").notNull(),
+    directorEmail: text("director_email").notNull(),
+    organization: text("organization").notNull(),
+    proofUrl: text("proof_url"),
+    notes: text("notes").notNull().default(""),
+    status: editStatusEnum("status").notNull().default("pending"),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("race_director_claims_series_idx").on(table.seriesId)]
+);
 
 /**
  * Letterboxd-style per-runner interaction state for every Race Series:

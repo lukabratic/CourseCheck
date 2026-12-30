@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
   ArrowLeft,
   Award,
+  BadgeCheck,
   Bus,
   Calendar,
   Car,
@@ -50,11 +51,19 @@ export function RaceDetailClient({ initialRace }: { initialRace: RaceScoutingRep
   const [hoverPoint, setHoverPoint] = useState<ElevationPoint | null>(null);
   const [showReviewForm, setShowReviewForm] = useState(false);
   const [showEditForm, setShowEditForm] = useState(false);
+  const [showClaimForm, setShowClaimForm] = useState(false);
   const [submittingReview, setSubmittingReview] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [editSubmittedMsg, setEditSubmittedMsg] = useState<string | null>(null);
   const [uploadingGpx, setUploadingGpx] = useState(false);
   const [gpxUploadMsg, setGpxUploadMsg] = useState<string | null>(null);
+
+  // Race Director Claim state
+  const [directorName, setDirectorName] = useState("");
+  const [directorEmail, setDirectorEmail] = useState("");
+  const [directorOrg, setDirectorOrg] = useState("");
+  const [directorProofUrl, setDirectorProofUrl] = useState("");
+  const [directorNotes, setDirectorNotes] = useState("");
 
   const userState = getRaceState(race.slug);
 
@@ -197,6 +206,32 @@ export function RaceDetailClient({ initialRace }: { initialRace: RaceScoutingRep
     }
   }
 
+  async function handleClaimSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const res = await fetch(`/api/races/${race.slug}/claim`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        directorName,
+        directorEmail,
+        organization: directorOrg,
+        proofUrl: directorProofUrl,
+        notes: directorNotes,
+      }),
+    });
+    if (res.ok) {
+      setEditSubmittedMsg(
+        "Race Director claim submitted! Admins can verify it immediately in /admin."
+      );
+      setDirectorName("");
+      setDirectorEmail("");
+      setDirectorOrg("");
+      setDirectorProofUrl("");
+      setDirectorNotes("");
+      setShowClaimForm(false);
+    }
+  }
+
   async function handleEditSubmit(e: React.FormEvent) {
     e.preventDefault();
     const res = await fetch(`/api/races/${race.slug}/edits`, {
@@ -226,19 +261,103 @@ export function RaceDetailClient({ initialRace }: { initialRace: RaceScoutingRep
         >
           <ArrowLeft className="w-4 h-4" /> Back to Race Finder
         </Link>
-        <button
-          type="button"
-          onClick={() => setShowEditForm((v) => !v)}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-        >
-          <Edit3 className="w-3.5 h-3.5" /> Suggest Wiki Edit
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setShowClaimForm((v) => !v);
+              setShowEditForm(false);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+          >
+            <BadgeCheck className="w-3.5 h-3.5" /> Claim Race (Director)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowEditForm((v) => !v);
+              setShowClaimForm(false);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <Edit3 className="w-3.5 h-3.5" /> Suggest Wiki Edit
+          </button>
+        </div>
       </div>
 
       {editSubmittedMsg && (
         <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-sm text-emerald-800 font-medium flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 shrink-0" /> {editSubmittedMsg}
         </div>
+      )}
+
+      {/* Race Director Claim Drawer */}
+      {showClaimForm && (
+        <form
+          onSubmit={handleClaimSubmit}
+          className="bg-white rounded-2xl border border-indigo-200 p-5 shadow-sm space-y-3"
+        >
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="font-bold text-slate-900">Claim This Race as Official Race Director</h3>
+              <p className="text-xs text-slate-500">
+                Verified Race Directors get an official badge and can post course changes & GPX updates.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowClaimForm(false)}
+              className="text-xs text-slate-500 hover:text-slate-900 cursor-pointer"
+            >
+              Close
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <input
+              required
+              value={directorName}
+              onChange={(e) => setDirectorName(e.target.value)}
+              placeholder="Your Full Name"
+              className="px-3 py-2 rounded-xl border border-slate-200 text-sm"
+            />
+            <input
+              required
+              type="email"
+              value={directorEmail}
+              onChange={(e) => setDirectorEmail(e.target.value)}
+              placeholder="Official Race Email"
+              className="px-3 py-2 rounded-xl border border-slate-200 text-sm"
+            />
+            <input
+              required
+              value={directorOrg}
+              onChange={(e) => setDirectorOrg(e.target.value)}
+              placeholder="Running Club / Organization"
+              className="px-3 py-2 rounded-xl border border-slate-200 text-sm"
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <input
+              type="url"
+              value={directorProofUrl}
+              onChange={(e) => setDirectorProofUrl(e.target.value)}
+              placeholder="Official website or RunSignup link (optional)"
+              className="px-3 py-2 rounded-xl border border-slate-200 text-sm"
+            />
+            <input
+              value={directorNotes}
+              onChange={(e) => setDirectorNotes(e.target.value)}
+              placeholder="Any notes for verification (e.g. '2027 course updates coming soon')"
+              className="px-3 py-2 rounded-xl border border-slate-200 text-sm"
+            />
+          </div>
+          <button
+            type="submit"
+            className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 cursor-pointer"
+          >
+            Submit Director Claim
+          </button>
+        </form>
       )}
 
       {/* Wiki Edit Drawer */}
@@ -312,6 +431,14 @@ export function RaceDetailClient({ initialRace }: { initialRace: RaceScoutingRep
                 {race.isBqQualifier && (
                   <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-950 text-white text-xs font-bold">
                     <Award className="w-3.5 h-3.5 text-orange-400" /> Boston Qualifier
+                  </span>
+                )}
+                {race.directorVerified && (
+                  <span
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 text-xs font-bold"
+                    title={race.claimedByDirector ? `Claimed by ${race.claimedByDirector}` : "Verified Race Director"}
+                  >
+                    <BadgeCheck className="w-3.5 h-3.5 text-indigo-600" /> Verified Director
                   </span>
                 )}
                 {race.isUsatfCertified && (

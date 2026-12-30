@@ -10,6 +10,7 @@ import {
   LogOut,
   Medal,
   PlusCircle,
+  Shield,
   Target,
   Upload,
   User,
@@ -135,6 +136,18 @@ export function Navbar() {
               className="hidden lg:inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50"
             >
               <PlusCircle className="w-3.5 h-3.5 text-orange-600" /> Add Race
+            </Link>
+            <Link
+              href="/admin"
+              title="Admin Moderation Console"
+              className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border text-xs font-bold transition-colors ${
+                pathname.startsWith("/admin")
+                  ? "bg-orange-50 border-orange-300 text-orange-700"
+                  : "border-slate-200 text-slate-600 hover:bg-slate-50"
+              }`}
+            >
+              <Shield className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Admin</span>
             </Link>
 
             {user ? (

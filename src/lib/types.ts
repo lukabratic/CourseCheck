@@ -137,6 +137,8 @@ export interface RaceScoutingReport {
   isBqQualifier: boolean;
   isUsatfCertified: boolean;
   isCuratedTop100: boolean;
+  directorVerified?: boolean;
+  claimedByDirector?: string;
   externalSource: "curated" | "runsignup" | "community";
   websiteUrl: string;
   heroTagline: string;

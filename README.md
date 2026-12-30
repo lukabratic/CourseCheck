@@ -35,7 +35,8 @@ Open `http://localhost:3000`.
 
 ## Scripts
 
-- `npm run dev` — Start local dev server
+- `npm run dev` — Start local dev server (`/` Finder, `/pr-finder` Matcher, `/lists` Lists, `/gpx-lab` GPX Lab, `/passport` PR Passport, `/submit-race` Wiki, `/admin` Ops Console)
+- `npm run db:repair-geo` — Re-geocode RunSignup races (50-state strict) and backfill 5-year Open-Meteo weather
 - `npm run typecheck` — TypeScript strict check
 - `npm test` — Run unit tests for GPX elevation analyzer, PR Score formula, RunSignup normalizer, and weather classifier
 - `npm run build` — Production build
